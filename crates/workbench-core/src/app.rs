@@ -1911,7 +1911,7 @@ impl WorkbenchAppBuilder {
                         .host
                         .docs
                         .types()
-                        .into_iter()
+                        .iter()
                         .find(|t| &t.id.0 == id)
                         .map(|t| t.id.clone())
                 })

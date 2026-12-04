@@ -104,10 +104,10 @@ impl gpui::AssetSource for WbAssets {
                 .paths()
                 .into_iter()
                 .map(SharedString::from)
-                .chain(self.component.list(path)?.into_iter())
+                .chain(self.component.list(path)?)
             {
                 if seen.insert(p.clone()) {
-                    paths.push(p.into());
+                    paths.push(p);
                 }
             }
         }
@@ -235,7 +235,7 @@ fn publish_runtime_dispatcher(core: &SharedCore) {
 /// a failure (read-only directory, full browser storage) is logged.
 fn save_layout(core: &SharedCore, root: &gpui::Entity<RootView>, cx: &App) -> bool {
     let dock = root.read(cx).dock.as_ref().and_then(|shell| shell.dump(cx));
-    let mut core = lock(&core);
+    let mut core = lock(core);
     match core.save_layout(serde_json::Value::Null, dock) {
         Ok(written) => written,
         Err(e) => {

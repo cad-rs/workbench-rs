@@ -225,14 +225,14 @@ impl CanvasElement {
                 origin: Point::new(origin.x + px(s.x), origin.y + px(s.y)),
                 size: gpui::size(px(s.w), px(s.h)),
             };
-            paint_quad(window, r, hue_color(s.hue).into());
+            paint_quad(window, r, hue_color(s.hue));
             if self.selected == Some(i) {
                 let outer = Bounds {
                     origin: Point::new(r.origin.x - px(2.), r.origin.y - px(2.)),
                     size: gpui::size(r.size.width + px(4.), r.size.height + px(4.)),
                 };
                 let stroke = if s.round { (s.h + 8.0) * 0.5 } else { 6.0 };
-                paint_quad_border(window, outer, stroke, gpui::white().into());
+                paint_quad_border(window, outer, stroke, gpui::white());
             }
         }
     }

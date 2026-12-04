@@ -181,7 +181,7 @@ impl ServiceHost {
     /// Platform uptime (seconds).
     /// Whether the user may use `feature` (see [`crate::Entitlements`]).
     pub fn allows(&self, feature: &str) -> bool {
-        self.entitlements.as_ref().map_or(true, |entitlements| entitlements.allows(feature))
+        self.entitlements.as_ref().is_none_or(|entitlements| entitlements.allows(feature))
     }
 
     /// Why the user may not use `feature`; None when they may.

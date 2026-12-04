@@ -67,7 +67,7 @@ impl gpui::AssetSource for DemoAssets {
             .app
             .list(path)?
             .into_iter()
-            .chain(self.component.list(path)?.into_iter())
+            .chain(self.component.list(path)?)
         {
             if seen.insert(p.clone()) {
                 paths.push(p);

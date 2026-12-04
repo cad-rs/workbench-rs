@@ -257,7 +257,7 @@ impl WbPanel {
 /// Titles are i18n keys (source string = key): translated here, the single
 /// place dock tabs read them.
 fn model_title(r: &PanelRef, core: &SharedCore) -> (String, Option<String>) {
-    let core = crate::lock(&core);
+    let core = crate::lock(core);
     match r {
         PanelRef::Area { panel_id, .. } => core
             .host
@@ -284,7 +284,7 @@ fn model_title(r: &PanelRef, core: &SharedCore) -> (String, Option<String>) {
 /// active (one notification per edge).
 fn mirror_active(r: &PanelRef, core: &SharedCore, mirror: &SharedMirror) {
     {
-        let mut core = crate::lock(&core);
+        let mut core = crate::lock(core);
         match r {
             PanelRef::Area { area, panel_id } => {
                 core.host
@@ -317,7 +317,7 @@ fn write_back_removed(r: &PanelRef, core: &SharedCore, mirror: &SharedMirror) {
     if mirror.borrow().suppress_removal {
         return;
     }
-    let mut core = crate::lock(&core);
+    let mut core = crate::lock(core);
     match r {
         PanelRef::Central { instance_id } => {
             core.host

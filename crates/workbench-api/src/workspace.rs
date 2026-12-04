@@ -47,9 +47,10 @@ pub enum PlatformDialog {
 
 /// Ribbon item kind (ribbon-bar.md §2.4). Defaults (`Default` and serde) to
 /// [`RibbonItemKind::Command`], so old data and old registration code keep working unchanged.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub enum RibbonItemKind {
     /// Plain command button: a click runs the command (the default kind, same as before).
+    #[default]
     Command,
     /// Toggle button: a click only sends the command; the checked state is queried from the
     /// command system (`is_checked`).
@@ -71,29 +72,18 @@ pub enum RibbonItemKind {
     Combo,
 }
 
-impl Default for RibbonItemKind {
-    fn default() -> Self {
-        RibbonItemKind::Command
-    }
-}
-
 /// Ribbon item size (ribbon-bar.md §2.2). Defaults (`Default` and serde) to [`ItemSize::Small`]
 /// (closest to the previous look).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub enum ItemSize {
     /// Large button: a 24px icon above the label below, taking a column of its own.
     Large,
     /// Small button: a 16px icon and the label on one line (the default size).
+    #[default]
     Small,
     /// Icon only: no label (QAT and self-explanatory icon commands; without an icon it falls back
     /// to the label's first character as a placeholder).
     Icon,
-}
-
-impl Default for ItemSize {
-    fn default() -> Self {
-        ItemSize::Small
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

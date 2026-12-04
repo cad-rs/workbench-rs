@@ -289,27 +289,26 @@ impl ItemChrome {
                 let open_menu = |this: &mut RibbonState,
                                  window: &mut Window,
                                  cx: &mut Context<RibbonState>| {
-                    if let (Some(bounds), Some(entries)) = (anchor.get(), entries.as_ref()) {
-                        if !entries.is_empty() {
-                            this.open_dropdown(
-                                bounds,
-                                DropdownRequest::Items {
-                                    entries: entries.clone(),
-                                },
-                                window,
-                                cx,
-                            );
-                        }
+                    if let (Some(bounds), Some(entries)) = (anchor.get(), entries.as_ref())
+                        && !entries.is_empty()
+                    {
+                        this.open_dropdown(
+                            bounds,
+                            DropdownRequest::Items {
+                                entries: entries.clone(),
+                            },
+                            window,
+                            cx,
+                        );
                     }
                 };
                 // Split strip hit zone routes to the dropdown branch.
-                if is_split {
-                    if let (Some(rect), Some(pos)) = (strip.get(), click_position(ev)) {
-                        if rect.contains(&pos) {
-                            open_menu(this, window, cx);
-                            return;
-                        }
-                    }
+                if is_split
+                    && let (Some(rect), Some(pos)) = (strip.get(), click_position(ev))
+                    && rect.contains(&pos)
+                {
+                    open_menu(this, window, cx);
+                    return;
                 }
                 if is_menu {
                     open_menu(this, window, cx);

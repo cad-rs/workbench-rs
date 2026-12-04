@@ -31,7 +31,7 @@ pub(crate) struct EditMount {
 
 /// Snapshot the open edit, if any and not yet mounted under `mounted_key`.
 pub(crate) fn mount_for(core: &SharedCore, mounted_key: Option<&str>) -> Option<EditMount> {
-    let guard = lock(&core);
+    let guard = lock(core);
     let edit = guard.host.ws.text_edit.as_ref()?;
     if mounted_key == Some(edit.key.as_str()) {
         return None;
@@ -45,7 +45,7 @@ pub(crate) fn mount_for(core: &SharedCore, mounted_key: Option<&str>) -> Option<
 
 /// The caption of the open edit (shown above the input).
 pub(crate) fn caption(core: &SharedCore) -> String {
-    lock(&core)
+    lock(core)
         .host
         .ws
         .text_edit
@@ -151,7 +151,7 @@ pub(crate) fn overlay_shell(
 
     // Hints + close.
     let (hint, cancel) = {
-        let guard = lock(&core);
+        let guard = lock(core);
         (guard.host.tr("Enter to save · Esc to cancel"), guard.host.tr("Cancel"))
     };
     let core_btn = core.clone();
