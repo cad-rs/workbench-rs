@@ -6,7 +6,7 @@
 use workbench_api as api;
 use api::{
     CommandArgs, CommandCtx, CommandDef, CommandResult, Hotkey, KeyCode, Registry, SettingKind,
-    SettingScope, SettingSpec,
+    SettingScope, SettingSpec, TextEdit,
 };
 
 pub const NEW_DOCUMENT: &str = "app.new_document";
@@ -18,6 +18,12 @@ pub const EXPORT_DOCUMENT: &str = "app.export_document";
 pub const UNDO: &str = "app.undo";
 pub const REDO: &str = "app.redo";
 pub const CLOSE_ACTIVE_VIEW: &str = "app.close_active_view";
+pub const NEXT_TAB: &str = "app.next_tab";
+pub const PREV_TAB: &str = "app.prev_tab";
+pub const RENAME_ACTIVE_TAB: &str = "app.rename_active_tab";
+pub const RENAME_ACTIVE_TAB_APPLY: &str = "app.rename_active_tab_apply";
+pub const CLOSE_OTHER_TABS: &str = "app.close_other_tabs";
+pub const CLOSE_ALL_TABS: &str = "app.close_all_tabs";
 pub const TOGGLE_PANEL_PREFIX: &str = "app.toggle_panel.";
 pub const ABOUT: &str = "app.about";
 pub const EXPORT_DIAGNOSTICS: &str = "app.export_diagnostics";
@@ -399,6 +405,80 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
             }
         })
         .hotkey(Hotkey::new(KeyCode::W).ctrl(true)),
+    );
+
+    // Tab navigation / rename / bulk close.
+    registry.register_command(
+        CommandDef::sync(NEXT_TAB, "Next Tab", |ctx: &mut CommandCtx, _args: &CommandArgs| {
+            match ctx.next_tab() {
+                Ok(_) => CommandResult::done(),
+                Err(e) => CommandResult::failed(e),
+            }
+        })
+        .hotkey(Hotkey::new(KeyCode::Tab).ctrl(true)),
+    );
+    registry.register_command(
+        CommandDef::sync(PREV_TAB, "Previous Tab", |ctx: &mut CommandCtx, _args: &CommandArgs| {
+            match ctx.prev_tab() {
+                Ok(_) => CommandResult::done(),
+                Err(e) => CommandResult::failed(e),
+            }
+        })
+        .hotkey(Hotkey::new(KeyCode::Tab).ctrl(true).shift(true)),
+    );
+    registry.register_command(
+        CommandDef::sync(
+            RENAME_ACTIVE_TAB,
+            "Rename Tab…",
+            |ctx: &mut CommandCtx, _args: &CommandArgs| {
+                let seed = ctx
+                    .host()
+                    .ws
+                    .active_tab()
+                    .map(|tab| tab.title.clone())
+                    .unwrap_or_default();
+                ctx.host().ws.text_edit = Some(TextEdit::prompt(
+                    "rename_tab",
+                    seed,
+                    RENAME_ACTIVE_TAB_APPLY,
+                    "Tab title",
+                ));
+                CommandResult::done()
+            },
+        ),
+    );
+    registry.register_command(
+        CommandDef::sync(
+            RENAME_ACTIVE_TAB_APPLY,
+            "Apply Tab Rename",
+            |ctx: &mut CommandCtx, args: &CommandArgs| {
+                let title = args.get("value").map(str::trim).unwrap_or_default();
+                match ctx.rename_active_tab(title) {
+                    Ok(_) => CommandResult::done_with(title.to_string()),
+                    Err(e) => CommandResult::failed(e),
+                }
+            },
+        ),
+    );
+    registry.register_command(
+        CommandDef::sync(
+            CLOSE_OTHER_TABS,
+            "Close Other Tabs",
+            |ctx: &mut CommandCtx, _args: &CommandArgs| match ctx.close_other_tabs() {
+                Ok(closed) => CommandResult::done_with(format!("Closed {closed} tab(s)")),
+                Err(e) => CommandResult::failed(e),
+            },
+        ),
+    );
+    registry.register_command(
+        CommandDef::sync(
+            CLOSE_ALL_TABS,
+            "Close All Tabs",
+            |ctx: &mut CommandCtx, _args: &CommandArgs| match ctx.close_all_tabs() {
+                Ok(closed) => CommandResult::done_with(format!("Closed {closed} tab(s)")),
+                Err(e) => CommandResult::failed(e),
+            },
+        ),
     );
 
     // Ribbon collapse toggle (Ctrl+F1, ribbon-bar.md §4.5)

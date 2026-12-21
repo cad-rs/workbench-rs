@@ -417,6 +417,16 @@ pub trait AppServices {
     fn open_view(&mut self, view_type: &str, bind_document: bool) -> Result<(), String>;
     /// Close the active central tab.
     fn close_active_view(&mut self) -> Result<(), String>;
+    /// Activate the next central tab (wraps).
+    fn next_tab(&mut self) -> Result<(), String>;
+    /// Activate the previous central tab (wraps).
+    fn prev_tab(&mut self) -> Result<(), String>;
+    /// Rename the active central tab.
+    fn rename_active_tab(&mut self, title: &str) -> Result<(), String>;
+    /// Close every central tab except the active one.
+    fn close_other_tabs(&mut self) -> Result<usize, String>;
+    /// Close every central tab.
+    fn close_all_tabs(&mut self) -> Result<usize, String>;
     /// Switch the work mode.
     fn set_work_mode(&mut self, mode: &str) -> Result<(), String>;
     /// Show/hide a panel.

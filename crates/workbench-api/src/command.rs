@@ -504,6 +504,21 @@ impl<'a> CommandCtx<'a> {
     pub fn close_active_view(&mut self) -> Result<(), String> {
         self.app.close_active_view()
     }
+    pub fn next_tab(&mut self) -> Result<(), String> {
+        self.app.next_tab()
+    }
+    pub fn prev_tab(&mut self) -> Result<(), String> {
+        self.app.prev_tab()
+    }
+    pub fn rename_active_tab(&mut self, title: &str) -> Result<(), String> {
+        self.app.rename_active_tab(title)
+    }
+    pub fn close_other_tabs(&mut self) -> Result<usize, String> {
+        self.app.close_other_tabs()
+    }
+    pub fn close_all_tabs(&mut self) -> Result<usize, String> {
+        self.app.close_all_tabs()
+    }
     pub fn set_work_mode(&mut self, mode: &str) -> Result<(), String> {
         self.app.set_work_mode(mode)
     }

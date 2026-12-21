@@ -1180,6 +1180,75 @@ impl api::AppServices for AppRuntime {
         }
     }
 
+    fn next_tab(&mut self) -> Result<(), String> {
+        let count = self.host.ws.tabs.len();
+        if count == 0 {
+            return Err("No center tab".to_string());
+        }
+        let next = (self.host.ws.active_tab + 1) % count;
+        self.host.ws.activate_tab(next);
+        self.snapshot = self.make_snapshot();
+        Ok(())
+    }
+
+    fn prev_tab(&mut self) -> Result<(), String> {
+        let count = self.host.ws.tabs.len();
+        if count == 0 {
+            return Err("No center tab".to_string());
+        }
+        let prev = (self.host.ws.active_tab + count - 1) % count;
+        self.host.ws.activate_tab(prev);
+        self.snapshot = self.make_snapshot();
+        Ok(())
+    }
+
+    fn rename_active_tab(&mut self, title: &str) -> Result<(), String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Tab title must not be empty".to_string());
+        }
+        let Some(slot) = self.host.ws.active_tab_mut() else {
+            return Err("No center tab".to_string());
+        };
+        slot.title = title.to_string();
+        self.snapshot = self.make_snapshot();
+        Ok(())
+    }
+
+    fn close_other_tabs(&mut self) -> Result<usize, String> {
+        let active = self.host.ws.active_tab;
+        if self.host.ws.tabs.is_empty() {
+            return Err("No center tab".to_string());
+        }
+        let keep = self.host.ws.tabs[active].instance_id;
+        let mut closed = 0;
+        while self.host.ws.tabs.len() > 1 {
+            let index = self
+                .host
+                .ws
+                .tabs
+                .iter()
+                .position(|tab| tab.instance_id != keep)
+                .expect("a non-active tab remains");
+            self.host.ws.close_tab(index);
+            closed += 1;
+        }
+        self.snapshot = self.make_snapshot();
+        Ok(closed)
+    }
+
+    fn close_all_tabs(&mut self) -> Result<usize, String> {
+        let closed = self.host.ws.tabs.len();
+        if closed == 0 {
+            return Err("No center tab".to_string());
+        }
+        while !self.host.ws.tabs.is_empty() {
+            self.host.ws.close_tab(0);
+        }
+        self.snapshot = self.make_snapshot();
+        Ok(closed)
+    }
+
     fn set_work_mode(&mut self, mode: &str) -> Result<(), String> {
         self.host.ws.set_work_mode(mode.to_string());
         self.host.log.info(format!("Switched work mode → {mode}"));
