@@ -42,11 +42,11 @@ use scene::{Pipelines, Scene, Uniforms, ViewState};
 use workbench_api as wb;
 
 pub use gpui_gpu_view::{
-    set_gpu_requirements, set_wheel_line_pixels, shared_gpu, Gpu, GpuRequirements,
+    set_gpu_requirements, set_wheel_line_pixels, shared_gpu, viewport_element, Gpu,
+    GpuRequirements, Viewport, ViewportContent, ViewportInput,
 };
 #[cfg(target_family = "wasm")]
 pub use gpui_gpu_view::{set_web_platform, web_context};
-use gpui_gpu_view::{Viewport, ViewportContent, ViewportInput};
 
 #[derive(Clone, Copy)]
 enum ViewKind {
