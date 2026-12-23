@@ -397,7 +397,7 @@ impl RibbonTab {
 
 // ---- Layout persistence ----
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SavedPanel {
     pub id: String,
     pub area: DockArea,
@@ -406,7 +406,7 @@ pub struct SavedPanel {
     pub visible: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SavedTab {
     pub type_id: String,
     pub title: String,
@@ -420,7 +420,7 @@ pub const LAYOUT_VERSION: u32 = 1;
 
 /// The layout file (design.md §6.5). The `ui` field is left for GUI frontends to save their own
 /// physical layout details.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LayoutFile {
     pub version: u32,
     pub work_mode: String,
@@ -569,6 +569,8 @@ pub struct WorkspaceState {
     pub default_document_type: Option<String>,
     /// The active panel of each area.
     pub area_active: HashMap<DockArea, PanelId>,
+    /// Named layouts saved by the tab/layout commands (`tab.layout.*`).
+    pub named_layouts: std::collections::BTreeMap<String, LayoutFile>,
 
     view_defs: HashMap<String, ViewDef>,
     panel_defs: HashMap<String, PanelDef>,
@@ -597,6 +599,7 @@ impl WorkspaceState {
             work_modes: Vec::new(),
             default_document_type: None,
             area_active: HashMap::new(),
+            named_layouts: std::collections::BTreeMap::new(),
             view_defs: HashMap::new(),
             panel_defs: HashMap::new(),
             next_tab_instance: 1,
@@ -899,6 +902,39 @@ impl WorkspaceState {
         self.work_mode = mode.into();
     }
 
+    // ---- Named layouts (tab.layout.*) ----
+
+    /// Save the current workspace layout under `name` (replacing an existing
+    /// one). The layout carries panels, tabs, work mode and ribbon state.
+    pub fn save_named_layout(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("布局名不能为空".to_string());
+        }
+        self.named_layouts.insert(name.to_string(), self.save_layout());
+        Ok(())
+    }
+
+    /// Apply a saved named layout; returns the skipped-entry diagnostics.
+    pub fn apply_named_layout(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let file = self
+            .named_layouts
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("没有布局 `{name}`"))?;
+        Ok(self.apply_layout(&file))
+    }
+
+    /// The saved layout names, sorted.
+    pub fn named_layout_names(&self) -> Vec<String> {
+        self.named_layouts.keys().cloned().collect()
+    }
+
+    /// Remove a named layout; false when the name is unknown.
+    pub fn remove_named_layout(&mut self, name: &str) -> bool {
+        self.named_layouts.remove(name).is_some()
+    }
+
     // ---- Layout persistence ----
 
     pub fn save_layout(&self) -> LayoutFile {
@@ -1019,7 +1055,39 @@ impl WorkspaceState {
 
 #[cfg(test)]
 mod tests {
-    use super::TextEdit;
+    use super::{TextEdit, ViewDef, WorkspaceState};
+
+    #[test]
+    fn named_layouts_save_apply_list_and_remove() {
+        let mut ws = WorkspaceState::new("design");
+        ws.register_view(ViewDef::new("rcad.view3d", "3D", false, || {
+            struct Stub;
+            impl super::ViewInstance for Stub {
+                fn type_id(&self) -> super::ViewTypeId {
+                    super::ViewTypeId::new("rcad.view3d")
+                }
+                fn title(&self) -> String {
+                    "3D".to_string()
+                }
+            }
+            Box::new(Stub)
+        }))
+        .expect("register view");
+        ws.open_view(&super::ViewTypeId::new("rcad.view3d"), None, None)
+            .expect("open view");
+        ws.save_named_layout("two-up").expect("save");
+        assert_eq!(ws.named_layout_names(), vec!["two-up".to_string()]);
+        // A second tab, then restore the saved one-tab layout.
+        ws.open_view(&super::ViewTypeId::new("rcad.view3d"), None, None)
+            .expect("open second");
+        assert_eq!(ws.tabs.len(), 2);
+        let skipped = ws.apply_named_layout("two-up").expect("apply");
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(ws.tabs.len(), 1);
+        assert!(ws.remove_named_layout("two-up"));
+        assert!(ws.apply_named_layout("two-up").is_err());
+        assert!(ws.save_named_layout("  ").is_err());
+    }
 
     #[test]
     fn a_setting_edit_commits_through_the_settings_command() {
