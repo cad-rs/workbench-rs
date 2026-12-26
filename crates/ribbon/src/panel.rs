@@ -190,6 +190,53 @@ fn render_group(
     cx: &mut Context<RibbonState>,
 ) -> AnyElement {
     let plans = layout::plan_columns(&group.items);
+    // Consecutive icon rows stack into one column grid of at most
+    // MAX_STACK_ROWS rows (each row up to ICONS_PER_ROW buttons): dense
+    // compact groups wrap vertically inside the ribbon height instead of
+    // stretching into one long horizontal strip.
+    let mut columns: Vec<AnyElement> = Vec::new();
+    let mut icon_rows: Vec<Vec<usize>> = Vec::new();
+    for plan in &plans {
+        match plan {
+            ColumnPlan::IconRow(rows) => {
+                icon_rows.push(rows.clone());
+                if icon_rows.len() == tokens::MAX_STACK_ROWS {
+                    columns.push(render_icon_grid(state, group, &icon_rows, cx));
+                    icon_rows.clear();
+                }
+            }
+            ColumnPlan::Large(ix) => {
+                if !icon_rows.is_empty() {
+                    columns.push(render_icon_grid(state, group, &icon_rows, cx));
+                    icon_rows.clear();
+                }
+                columns.push(render_large_column(
+                    state,
+                    &group.items[*ix],
+                    &group.id,
+                    *ix,
+                    cx,
+                ));
+            }
+            ColumnPlan::Stack(rows) => {
+                if !icon_rows.is_empty() {
+                    columns.push(render_icon_grid(state, group, &icon_rows, cx));
+                    icon_rows.clear();
+                }
+                columns.push(
+                    v_flex()
+                        .items_start()
+                        .children(rows.iter().map(|ix| {
+                            render_row_item(state, &group.items[*ix], &group.id, *ix, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+    if !icon_rows.is_empty() {
+        columns.push(render_icon_grid(state, group, &icon_rows, cx));
+    }
 
     v_flex()
         .h_full()
@@ -204,23 +251,7 @@ fn render_group(
                         + tokens::LABEL_HEIGHT
                         + tokens::CHEVRON_STRIP_HEIGHT,
                 ))
-                .children(plans.iter().map(|plan| match plan {
-                    ColumnPlan::Large(ix) => {
-                        render_large_column(state, &group.items[*ix], &group.id, *ix, cx)
-                    }
-                    ColumnPlan::Stack(rows) => v_flex()
-                        .items_start()
-                        .children(rows.iter().map(|ix| {
-                            render_row_item(state, &group.items[*ix], &group.id, *ix, cx)
-                        }))
-                        .into_any_element(),
-                    ColumnPlan::IconRow(rows) => h_flex()
-                        .items_start()
-                        .children(rows.iter().map(|ix| {
-                            render_row_item(state, &group.items[*ix], &group.id, *ix, cx)
-                        }))
-                        .into_any_element(),
-                })),
+                .children(columns),
         )
         .child(
             div()
@@ -232,6 +263,27 @@ fn render_group(
                 .text_color(tokens::text_secondary())
                 .child(SharedString::from(group.title.clone())),
         )
+        .into_any_element()
+}
+
+/// Up to `MAX_STACK_ROWS` icon rows stacked in one column: the compact
+/// palette layout for dense groups.
+fn render_icon_grid(
+    state: &RibbonState,
+    group: &RibbonGroupVm,
+    rows: &[Vec<usize>],
+    cx: &mut Context<RibbonState>,
+) -> AnyElement {
+    v_flex()
+        .items_start()
+        .children(rows.iter().map(|row| {
+            h_flex()
+                .items_start()
+                .children(row.iter().map(|ix| {
+                    render_row_item(state, &group.items[*ix], &group.id, *ix, cx)
+                }))
+                .into_any_element()
+        }))
         .into_any_element()
 }
 

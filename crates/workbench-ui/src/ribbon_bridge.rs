@@ -69,15 +69,34 @@ fn tab_vm(core: &AppRuntime, tab: &wb::RibbonTab) -> RibbonTabVm {
         // Tab and group titles are i18n keys (source-language string as key).
         title: core.host.tr(&tab.title),
         contextual: !tab.contexts.is_empty(),
-        groups: tab
-            .groups
-            .iter()
-            .map(|group| RibbonGroupVm {
-                id: group.id.0.clone(),
-                title: core.host.tr(&group.title),
-                items: group.items.iter().map(|item| item_vm(core, item)).collect(),
-            })
-            .collect(),
+        groups: tab.groups.iter().map(|group| group_vm(core, group)).collect(),
+    }
+}
+
+/// Groups with more than this many items are dense tool palettes: their
+/// icon-bearing commands collapse to icon-only buttons (the label stays as
+/// the tooltip), so the ribbon stops sprawling into long label rows.
+/// Commands without an icon keep their text button; sparse groups keep
+/// labels everywhere.
+const COMPACT_GROUP_THRESHOLD: usize = 6;
+
+fn group_vm(core: &AppRuntime, group: &wb::ToolbarGroup) -> RibbonGroupVm {
+    let mut items: Vec<RibbonItemVm> =
+        group.items.iter().map(|item| item_vm(core, item)).collect();
+    if group.items.len() > COMPACT_GROUP_THRESHOLD {
+        for item in &mut items {
+            if item.size == ItemSize::Small
+                && item.icon.is_some()
+                && !matches!(item.kind, RibbonItemKindVm::Combo { .. })
+            {
+                item.size = ItemSize::Icon;
+            }
+        }
+    }
+    RibbonGroupVm {
+        id: group.id.0.clone(),
+        title: core.host.tr(&group.title),
+        items,
     }
 }
 
@@ -353,6 +372,79 @@ mod tests {
             .expect("the item carries its own label");
         assert_eq!(generate.label, runtime.host.tr(&ws_label), "its own label, translated");
         assert_ne!(generate.label, runtime.command_title("example.generate_shapes").unwrap());
+    }
+
+    /// Dense tool groups compact their icon-bearing buttons to icon-only
+    /// tier (the label stays for the tooltip); sparse groups and icon-less,
+    /// combo or large items keep their normal size.
+    #[test]
+    fn dense_groups_compact_icon_items_to_icon_tier() {
+        let mut runtime = example_runtime();
+        let home = runtime
+            .host
+            .ws
+            .ribbon
+            .iter_mut()
+            .find(|t| t.id.0 == "app.home")
+            .unwrap();
+        home.groups.push(
+            wb::ToolbarGroup::new("example.dense", "Dense").items(vec![
+                wb::ToolbarItem::command("example.add_shape"),
+                wb::ToolbarItem::command("example.remove_selected"),
+                wb::ToolbarItem::command("example.generate_shapes"),
+                wb::ToolbarItem::command("example.open_canvas"),
+                wb::ToolbarItem::command("example.open_welcome"),
+                wb::ToolbarItem::command("example.toggle_mode"),
+                // A plain command without an icon keeps its text button.
+                wb::ToolbarItem::command("app.close_active_view"),
+                wb::ToolbarItem::command("example.set_lineweight").combo(),
+                wb::ToolbarItem::command("example.async_scan").large(),
+            ]),
+        );
+
+        let model = build_model(&runtime, false);
+        let dense = group_of(&model.tabs[0], "example.dense");
+
+        let add = item_of(dense, "example.add_shape");
+        assert_eq!(add.size, ItemSize::Icon, "icon-bearing small item compacts");
+        assert!(add.icon.is_some());
+        assert_eq!(
+            add.label,
+            runtime
+                .host
+                .tr(&runtime.command_title("example.add_shape").unwrap()),
+            "compacted button keeps its label for the tooltip"
+        );
+        for id in [
+            "example.remove_selected",
+            "example.generate_shapes",
+            "example.open_canvas",
+            "example.open_welcome",
+            "example.toggle_mode",
+        ] {
+            assert_eq!(item_of(dense, id).size, ItemSize::Icon, "{id} compacts");
+        }
+
+        assert_eq!(
+            item_of(dense, "app.close_active_view").size,
+            ItemSize::Small,
+            "icon-less command keeps its text button"
+        );
+        let combo = item_of(dense, "example.set_lineweight");
+        assert_eq!(combo.size, ItemSize::Small, "combos keep their box");
+        assert!(matches!(combo.kind, RibbonItemKindVm::Combo { .. }));
+        assert_eq!(
+            item_of(dense, "example.async_scan").size,
+            ItemSize::Large,
+            "large items own their column"
+        );
+
+        // Sparse groups (example.shapes carries 3 items) are untouched.
+        let shapes = group_of(&model.tabs[0], "example.shapes");
+        assert_eq!(
+            item_of(shapes, "example.remove_selected").size,
+            ItemSize::Small
+        );
     }
 
     /// Toggle / Menu / Combo kinds project with their per-frame command
