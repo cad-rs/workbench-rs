@@ -22,6 +22,7 @@
 pub mod account;
 pub mod asyncrt;
 pub mod command;
+pub mod command_panel;
 pub mod dispatch;
 pub mod documents;
 pub mod geo;
@@ -56,6 +57,9 @@ pub use command::{
     AsyncJob, AsyncJobFactory, AsyncSpec, AsyncStarter, BackgroundStarter, ComboState, CommandArgs,
     CommandCtx, CommandDef, CommandExecution, CommandInvocation, CommandKind, CommandResult,
     CtxSnapshot, DocSummary, Hotkey, InvocationRecord, InvocationStatus, KeyCode, SyncHandler,
+};
+pub use command_panel::{
+    CommandButton, CommandChoice, CommandField, CommandFieldKind, CommandPanel, COMMAND_PANEL_ID,
 };
 pub use dispatch::{clear_dispatcher, dispatch, publish_dispatcher};
 pub use documents::{

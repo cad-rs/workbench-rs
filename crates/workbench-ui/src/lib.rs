@@ -45,6 +45,9 @@ mod unsaved;
 /// Settings text-edit overlay (gpui-component Input hosted at root level).
 pub(crate) mod text_edit;
 
+/// Built-in dock renderer for a modeless command-parameter panel.
+pub(crate) mod command_panel;
+
 /// Built-in platform panels (diagnostics / plugins).
 pub mod platform_panels;
 
@@ -679,6 +682,40 @@ impl Render for RootView {
                             cx.stop_propagation();
                             return;
                         }
+                    }
+                    // The modeless command panel: Esc cancels the command,
+                    // Ctrl/Cmd+Enter commits it when the form can commit.
+                    let command_action = {
+                        let guard = lock(&core_k);
+                        let ws = &guard.host.ws;
+                        if ws.dialog.is_none()
+                            && ws.text_edit.is_none()
+                            && ws.file_picker.is_none()
+                        {
+                            ws.command_panel.as_ref().and_then(|panel| {
+                                if ks.key.eq_ignore_ascii_case("escape") {
+                                    Some(panel.cancel.clone())
+                                } else if ks.key.eq_ignore_ascii_case("enter")
+                                    && (ks.modifiers.control || ks.modifiers.platform)
+                                    && panel.can_ok
+                                {
+                                    Some(panel.ok.clone())
+                                } else {
+                                    None
+                                }
+                            })
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(command) = command_action {
+                        if let Ok(mut guard) = core_k.lock() {
+                            let _ = guard.execute_command(&command, &wb::CommandArgs::default());
+                            guard.host.ws.repaint_requested = true;
+                        }
+                        this.repaint(cx);
+                        cx.stop_propagation();
+                        return;
                     }
                     if this.search.is_none()
                         && ks.key.eq_ignore_ascii_case("s")

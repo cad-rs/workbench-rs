@@ -1871,7 +1871,8 @@ impl WorkbenchAppBuilder {
             }
         }
         for def in std::mem::take(&mut registry.panels) {
-            if let Err(e) = host.ws.register_panel(def, true) {
+            let visible = def.visible_by_default;
+            if let Err(e) = host.ws.register_panel(def, visible) {
                 host.log.error(e);
             }
         }

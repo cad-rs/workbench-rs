@@ -280,6 +280,9 @@ pub struct PanelDef {
     pub requires: Option<String>,
     /// The plugin this panel was contributed by, if any.
     pub source: Option<String>,
+    /// Whether the panel starts visible. Command panels register hidden and
+    /// are opened by their workbench (`visible_by_default(false)`).
+    pub visible_by_default: bool,
     pub factory: ViewFactory,
 }
 
@@ -302,8 +305,15 @@ impl PanelDef {
             order,
             requires: None,
             source: None,
+            visible_by_default: true,
             factory: Box::new(factory),
         }
+    }
+    /// Start hidden; the panel is shown on demand (e.g. a command panel via
+    /// [`WorkspaceState::show_panel`]).
+    pub fn visible_by_default(mut self, visible: bool) -> Self {
+        self.visible_by_default = visible;
+        self
     }
     /// Set the icon asset path (shown on the panel header).
     pub fn icon(mut self, path: impl Into<String>) -> Self {
@@ -575,6 +585,10 @@ pub struct WorkspaceState {
     /// routes keystrokes into the buffer while this is Some; Enter commits
     /// via `app.settings.set`, Esc discards.
     pub text_edit: Option<TextEdit>,
+    /// The open modeless command-parameter panel; None = no command is
+    /// collecting form values. The owning workbench rebuilds this snapshot on
+    /// every draft change.
+    pub command_panel: Option<crate::command_panel::CommandPanel>,
     /// The open in-app file picker (open/save for storage without an OS
     /// dialog); the frontend renders it while Some.
     pub file_picker: Option<crate::picker::FilePicker>,
@@ -617,6 +631,7 @@ impl WorkspaceState {
             close_approved: false,
             url_to_open: None,
             text_edit: None,
+            command_panel: None,
             file_picker: None,
             #[cfg(feature = "account")]
             account: AccountPhase::default(),
@@ -660,9 +675,13 @@ impl WorkspaceState {
             visible: visible_by_default,
         };
         self.panel_defs.insert(def.id.0.clone(), def);
-        self.area_active
-            .entry(slot.area)
-            .or_insert_with(|| slot.id.clone());
+        // A hidden-by-default panel (the command panel) must not become the
+        // area's active panel before it is shown.
+        if visible_by_default {
+            self.area_active
+                .entry(slot.area)
+                .or_insert_with(|| slot.id.clone());
+        }
         self.panels.push(slot);
         self.panels.sort_by_key(|p| p.order);
         Ok(())
@@ -724,10 +743,14 @@ impl WorkspaceState {
         }
     }
 
-    /// Whether a modal overlay is open. Hotkeys wait meanwhile, so a key typed into a text
-    /// field does not also fire as a shortcut.
+    /// Whether a modal overlay or the modeless command-parameter panel is open.
+    /// Hotkeys wait meanwhile, so a key typed into a text field does not also
+    /// fire as a shortcut.
     pub fn is_modal(&self) -> bool {
-        self.dialog.is_some() || self.text_edit.is_some() || self.file_picker.is_some()
+        self.dialog.is_some()
+            || self.text_edit.is_some()
+            || self.command_panel.is_some()
+            || self.file_picker.is_some()
     }
 
     /// Every group of every ribbon tab.
@@ -886,6 +909,61 @@ impl WorkspaceState {
         self.panels
             .iter()
             .find(|p| p.area == area && &p.id == active_id && p.visible)
+    }
+
+    /// Show a registered panel and make it the active panel of its dock area.
+    /// Returns the area's previous active panel so a caller can restore it.
+    pub fn show_panel(&mut self, id: &PanelId) -> Result<Option<PanelId>, String> {
+        let slot = self
+            .panels
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| format!("Unregistered panel: {id}"))?;
+        let area = slot.area;
+        slot.visible = true;
+        let previous = self.area_active.insert(area, id.clone());
+        Ok(previous.filter(|previous| previous != id))
+    }
+
+    /// Hide a registered panel. The dock falls back to its first visible panel
+    /// when the hidden one was active.
+    pub fn hide_panel(&mut self, id: &PanelId) -> Result<(), String> {
+        let slot = self
+            .panels
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| format!("Unregistered panel: {id}"))?;
+        slot.visible = false;
+        if self.area_active.get(&slot.area) == Some(id) {
+            self.area_active.remove(&slot.area);
+        }
+        Ok(())
+    }
+
+    /// Make a visible panel the active one of its dock area.
+    pub fn activate_panel(&mut self, id: &PanelId) -> Result<(), String> {
+        let slot = self
+            .panels
+            .iter()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| format!("Unregistered panel: {id}"))?;
+        if !slot.visible {
+            return Err(format!("Panel is hidden: {id}"));
+        }
+        let area = slot.area;
+        self.area_active.insert(area, id.clone());
+        Ok(())
+    }
+
+    /// Rename a registered panel (the dock tab reads the title live).
+    pub fn set_panel_title(&mut self, id: &PanelId, title: impl Into<String>) -> Result<(), String> {
+        let slot = self
+            .panels
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| format!("Unregistered panel: {id}"))?;
+        slot.title = title.into();
+        Ok(())
     }
 
     // ---- Modes ----

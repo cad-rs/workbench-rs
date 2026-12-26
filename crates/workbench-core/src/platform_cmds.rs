@@ -91,6 +91,7 @@ fn register_builtin_locales(registry: &mut Registry) {
              "Enter 运行 · Esc 取消 · ↑↓ 选择"),
             // Floating command panel (live preview value prompts).
             ("OK", "确定"),
+            ("Apply", "应用"),
             ("Type a value · Enter to apply · Esc to cancel",
              "输入数值 · Enter 应用 · Esc 取消"),
             // Settings dialog rows.

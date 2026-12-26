@@ -226,6 +226,9 @@ pub(crate) struct WbPanel {
     script: Option<String>,
     ctx: PanelCtx,
     focus_handle: FocusHandle,
+    /// Presentation state of the built-in command panel (one gpui-component
+    /// `InputState` per numeric field); unused by other panels.
+    command: crate::command_panel::CommandPanelUi,
 }
 
 impl WbPanel {
@@ -242,6 +245,7 @@ impl WbPanel {
             script,
             ctx,
             focus_handle: cx.focus_handle(),
+            command: Default::default(),
         })
     }
 
@@ -400,38 +404,47 @@ impl Panel for WbPanel {
 }
 
 impl Render for WbPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (element, wants_repaint) = match &self.r {
-            PanelRef::Empty => (
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(col(wb::Color::GRAY))
-                    .child(
-                        crate::lock(&self.ctx.core)
-                            .host
-                            .tr(EMPTY_CENTER_TITLE),
-                    )
-                    .into_any_element(),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_command_panel = self.script.is_none()
+            && matches!(&self.r, PanelRef::Area { panel_id, .. } if panel_id == wb::COMMAND_PANEL_ID);
+        let (element, wants_repaint) = if is_command_panel {
+            (
+                crate::command_panel::render(&self.ctx.core, &mut self.command, window, cx),
                 false,
-            ),
-            PanelRef::Central { instance_id } => view_canvas(
-                self.ctx.views.clone(),
-                self.ctx.core.clone(),
-                self.ctx.scripts.clone(),
-                SlotKey::Central(*instance_id),
-            ),
-            PanelRef::Area { panel_id, .. } => match &self.script {
-                Some(_) => (self.ctx.scripts.borrow().element(panel_id), false),
-                None => view_canvas(
+            )
+        } else {
+            match &self.r {
+                PanelRef::Empty => (
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(col(wb::Color::GRAY))
+                        .child(
+                            crate::lock(&self.ctx.core)
+                                .host
+                                .tr(EMPTY_CENTER_TITLE),
+                        )
+                        .into_any_element(),
+                    false,
+                ),
+                PanelRef::Central { instance_id } => view_canvas(
                     self.ctx.views.clone(),
                     self.ctx.core.clone(),
                     self.ctx.scripts.clone(),
-                    SlotKey::Panel(panel_id.clone()),
+                    SlotKey::Central(*instance_id),
                 ),
-            },
+                PanelRef::Area { panel_id, .. } => match &self.script {
+                    Some(_) => (self.ctx.scripts.borrow().element(panel_id), false),
+                    None => view_canvas(
+                        self.ctx.views.clone(),
+                        self.ctx.core.clone(),
+                        self.ctx.scripts.clone(),
+                        SlotKey::Panel(panel_id.clone()),
+                    ),
+                },
+            }
         };
         // A view with background work in flight (the sheet's HLR generation)
         // asks for continued frames: gpui only re-renders on invalidation, so
