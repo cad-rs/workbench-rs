@@ -1479,6 +1479,9 @@ pub struct WorkbenchAppBuilder {
     gpu_requirements: Option<Box<dyn std::any::Any>>,
     /// The ribbon collapse feature switch (ribbon-bar.md §4.5); false by default.
     ribbon_collapse_enabled: bool,
+    /// The ribbon tab shown when no saved layout names one (defaults to the
+    /// first registered tab when None).
+    default_ribbon_tab: Option<String>,
     /// The UI theme name ("dark"/"light"); written as the settings default, user settings win.
     theme: String,
     /// The product's module resolver: given the module IDs a plugin declares, returns the
@@ -1536,6 +1539,7 @@ impl WorkbenchAppBuilder {
             backend_label: "unknown".to_string(),
             gpu_requirements: None,
             ribbon_collapse_enabled: false,
+            default_ribbon_tab: None,
             theme: "dark".to_string(),
             module_loader: None,
             #[cfg(feature = "account")]
@@ -1707,6 +1711,13 @@ impl WorkbenchAppBuilder {
         self
     }
 
+    /// Name the ribbon tab shown on a fresh workspace (before any saved
+    /// layout overrides it). Ignored when no tab with that id exists.
+    pub fn with_default_ribbon_tab(mut self, tab: impl Into<String>) -> Self {
+        self.default_ribbon_tab = Some(tab.into());
+        self
+    }
+
     /// Name the default document type (for products that register several document types).
     ///
     /// Without one, the first registered document type is used.
@@ -1854,6 +1865,9 @@ impl WorkbenchAppBuilder {
         }
         for group in std::mem::take(&mut registry.toolbar) {
             host.ws.add_toolbar_group(group);
+        }
+        if let Some(tab) = &self.default_ribbon_tab {
+            host.ws.set_active_ribbon_tab(tab);
         }
         // The quick access toolbar (a static product set, ribbon-bar.md §4.1)
         host.ws.qat = std::mem::take(&mut registry.qat);

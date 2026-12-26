@@ -1043,6 +1043,26 @@ fn ribbon_tab_merging_and_legacy_compatibility() {
 }
 
 #[test]
+fn ribbon_default_tab_is_configurable() {
+    let a = WorkbenchAppBuilder::new("test.ribbon.default", "Ribbon Default")
+        .with_workbench(RibbonWb)
+        .with_workbench(TestWb)
+        .with_layout_path(std::env::temp_dir().join("workbench-rs-test").join("layout-rd.json"))
+        .with_default_ribbon_tab("wb.tools")
+        .build()
+        .expect("assembly failed");
+    assert_eq!(a.host.ws.active_ribbon_tab, "wb.tools");
+    let b = WorkbenchAppBuilder::new("test.ribbon.missing", "Ribbon Missing")
+        .with_workbench(RibbonWb)
+        .with_workbench(TestWb)
+        .with_layout_path(std::env::temp_dir().join("workbench-rs-test").join("layout-rm.json"))
+        .with_default_ribbon_tab("ghost.tab")
+        .build()
+        .expect("assembly failed");
+    assert_eq!(b.host.ws.active_ribbon_tab, "app.home");
+}
+
+#[test]
 fn ribbon_active_tab_switch_and_layout_persistence() {
     let mut a = ribbon_app();
     {
