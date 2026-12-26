@@ -61,10 +61,16 @@ impl ViewportContent for HostScene {
             wbr::cam_zoom((-pixels as f64 * 0.0012).exp());
             return true;
         }
+        if let Some(factor) = input.pinch {
+            wbr::cam_zoom(factor as f64);
+            return true;
+        }
         let Some(position) = input.mouse_pos else {
+            self.last_pointer = None;
             return false;
         };
-        if !input.mouse_down {
+        let nav_down = input.middle_down || input.right_down;
+        if !nav_down {
             self.last_pointer = None;
             return false;
         }
@@ -74,7 +80,7 @@ impl ViewportContent for HostScene {
                 let dy = f32::from(position.y - from.y);
                 if dx == 0.0 && dy == 0.0 {
                     false
-                } else if input.shift {
+                } else if input.shift || input.ctrl {
                     wbr::cam_pan(dx as f64, dy as f64);
                     true
                 } else {

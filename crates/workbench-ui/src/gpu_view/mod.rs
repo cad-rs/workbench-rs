@@ -194,10 +194,19 @@ impl ViewportContent for SceneView {
             }
             return true;
         }
+        if let Some(factor) = input.pinch {
+            match self.kind {
+                ViewKind::Orbit3d => self.orbit.zoom(factor),
+                ViewKind::Top2d => self.ortho.zoom(factor),
+            }
+            return true;
+        }
         let Some(position) = input.mouse_pos else {
+            self.last_pointer = None;
             return false;
         };
-        if !input.mouse_down {
+        let nav_down = input.middle_down || input.right_down || input.mouse_down;
+        if !nav_down {
             self.last_pointer = None;
             return false;
         }
@@ -208,7 +217,7 @@ impl ViewportContent for SceneView {
                 if dx == 0.0 && dy == 0.0 {
                     false
                 } else {
-                    match (self.kind, input.shift) {
+                    match (self.kind, input.shift || input.ctrl) {
                         (ViewKind::Orbit3d, false) => self.orbit.orbit(dx, dy),
                         (ViewKind::Orbit3d, true) => self.orbit.pan(dx, dy),
                         (ViewKind::Top2d, _) => self.ortho.pan(dx, dy),

@@ -467,6 +467,12 @@ pub struct TextEdit {
     pub commit: Option<String>,
     /// Caption shown above the input; `None` shows the key.
     pub label: Option<String>,
+    /// Optional live-preview command: run on every input change with the
+    /// arguments `key` and `value` (the current text).
+    pub preview: Option<String>,
+    /// Optional cancel command: run when the prompt closes without a commit
+    /// (Escape, backdrop click, or after a commit attempt).
+    pub cancel: Option<String>,
 }
 
 impl TextEdit {
@@ -477,6 +483,8 @@ impl TextEdit {
             buffer: buffer.into(),
             commit: None,
             label: None,
+            preview: None,
+            cancel: None,
         }
     }
 
@@ -493,7 +501,23 @@ impl TextEdit {
             buffer: buffer.into(),
             commit: Some(commit.into()),
             label: Some(label.into()),
+            preview: None,
+            cancel: None,
         }
+    }
+
+    /// Runs `command` on every input change with the arguments `key` and
+    /// `value` (the current text) — the live-preview hook for a value prompt.
+    pub fn with_preview(mut self, command: impl Into<String>) -> Self {
+        self.preview = Some(command.into());
+        self
+    }
+
+    /// Runs `command` when the prompt closes without a commit (or after a
+    /// commit attempt), so a preview can be cleared.
+    pub fn with_cancel(mut self, command: impl Into<String>) -> Self {
+        self.cancel = Some(command.into());
+        self
     }
 
     /// The command Enter runs.
@@ -564,6 +588,10 @@ pub struct WorkspaceState {
     /// The current work mode (a simplified Perspective: affects whether commands are enabled).
     pub work_mode: String,
     pub work_modes: Vec<String>,
+    /// Set by a view or service when it changed state the shell panels mirror
+    /// (selection, log lines, service snapshots). The platform tick consumes
+    /// it and repaints the root and every cached dock panel.
+    pub repaint_requested: bool,
     /// The default document type ID the product specifies (used with several document types;
     /// None = the first registered).
     pub default_document_type: Option<String>,
@@ -597,6 +625,7 @@ impl WorkspaceState {
             active_tab: 0,
             work_mode: default_mode.into(),
             work_modes: Vec::new(),
+            repaint_requested: false,
             default_document_type: None,
             area_active: HashMap::new(),
             named_layouts: std::collections::BTreeMap::new(),

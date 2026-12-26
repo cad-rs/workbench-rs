@@ -34,6 +34,8 @@ struct EntitlementState {
 /// One row of the Commands & Shortcuts dialog. `group` and `label` are i18n keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandListing {
+    /// The command id the row runs.
+    pub id: String,
     pub group: String,
     pub label: String,
     pub hotkey: Option<String>,
@@ -267,6 +269,7 @@ impl AppRuntime {
                 };
                 if listed.insert(item.command.0.as_str()) {
                     rows.push(CommandListing {
+                        id: item.command.0.clone(),
                         group: group.title.clone(),
                         label: item.label.clone().unwrap_or_else(|| def.title.clone()),
                         hotkey: def.hotkey.map(|h| h.to_string()),
@@ -279,11 +282,55 @@ impl AppRuntime {
             .commands()
             .filter(|def| def.hotkey.is_some() && !listed.contains(def.id.0.as_str()));
         rows.extend(hotkey_only.map(|def| CommandListing {
+            id: def.id.0.clone(),
             group: "Other".to_string(),
             label: def.title.clone(),
             hotkey: def.hotkey.map(|h| h.to_string()),
         }));
         rows
+    }
+
+    /// Command search over what the user can run. Matches the translated
+    /// label first, then the command id, then the group title; a
+    /// whitespace-separated query whose tokens all match somewhere ranks
+    /// after direct substring hits. With an empty query the ribbon rows
+    /// come first in their normal order.
+    pub fn search_commands(&self, query: &str, limit: usize) -> Vec<CommandListing> {
+        let query = query.trim().to_lowercase();
+        let tokens: Vec<&str> = query.split_whitespace().collect();
+        let mut rows: Vec<(u8, CommandListing)> = self
+            .command_listing()
+            .into_iter()
+            .filter_map(|row| {
+                let label = self.host.tr(&row.label).to_lowercase();
+                let id = row.id.to_lowercase();
+                let group = self.host.tr(&row.group).to_lowercase();
+                let score = if query.is_empty() {
+                    0
+                } else if label.contains(&query) {
+                    0
+                } else if id.contains(&query) {
+                    1
+                } else if group.contains(&query) {
+                    2
+                } else if tokens.iter().all(|token| {
+                    label.contains(token) || id.contains(token) || group.contains(token)
+                }) {
+                    3
+                } else {
+                    return None;
+                };
+                Some((score, row))
+            })
+            .collect();
+        if !query.is_empty() {
+            rows.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then(a.1.label.cmp(&b.1.label))
+                    .then(a.1.id.cmp(&b.1.id))
+            });
+        }
+        rows.into_iter().take(limit).map(|(_, row)| row).collect()
     }
 
     /// Where the app's own state lives (settings, layout, autosaves).
@@ -403,6 +450,9 @@ impl AppRuntime {
     /// background task count then lags).
     pub fn frame_tick(&mut self, dt_secs: f32) -> bool {
         let mut changed = self.drain_io();
+        if std::mem::take(&mut self.host.ws.repaint_requested) {
+            changed = true;
+        }
         // Services' own background pumps (a collaboration room's socket, a
         // feed) drain here and report whether anything landed — so an idle
         // pump requests no redraw at all.

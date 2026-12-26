@@ -84,6 +84,11 @@ fn register_builtin_locales(registry: &mut Registry) {
             ("Plugins", "插件"),
             ("Settings", "设置"),
             ("Welcome", "欢迎"),
+            // Command search palette.
+            ("Type a command name or keyword", "输入命令名或关键词"),
+            ("No matching commands", "没有匹配的命令"),
+            ("Enter to run · Esc to cancel · Up/Down to choose",
+             "Enter 运行 · Esc 取消 · ↑↓ 选择"),
             // Settings dialog rows.
             ("Language", "语言"),
             ("Theme", "主题"),

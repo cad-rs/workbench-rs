@@ -57,9 +57,9 @@ pub(crate) fn centered(
         .items_center()
         .justify_center()
         .bg(gpui::rgba(0x000000_40))
-        .on_click(cx.listener(move |_: &mut RootView, _: &ClickEvent, _: &mut Window, cx| {
+        .on_click(cx.listener(move |this: &mut RootView, _: &ClickEvent, _: &mut Window, cx| {
             close();
-            cx.notify();
+            this.repaint(cx);
         }));
     let card = div()
         .id(format!("{id}-card"))

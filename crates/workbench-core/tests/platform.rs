@@ -2012,6 +2012,30 @@ fn the_command_listing_shows_what_the_user_can_run() {
     let listing = collapsible.command_listing();
     let collapse = listing.iter().find(|row| row.label == "Collapse/Expand Ribbon");
     assert_eq!(collapse.unwrap().hotkey.as_deref(), Some("Ctrl+F1"));
+
+    // Command search: label/id matching and the empty result.
+    let hits = app.search_commands("split", 10);
+    assert!(
+        hits.iter().any(|row| row.id == "test.counter" && row.label == "Split Main"),
+        "a label match is found: {hits:?}"
+    );
+    let hits = app.search_commands("app.close_active_view", 10);
+    assert_eq!(
+        hits.first().map(|row| row.id.as_str()),
+        Some("app.close_active_view"),
+        "an id match is ranked first"
+    );
+    assert!(app.search_commands("no-such-needle", 10).is_empty());
+}
+
+#[test]
+fn a_repaint_request_makes_one_tick_report_changed() {
+    let mut app = app();
+    app.frame_tick(0.0);
+    app.frame_tick(0.0);
+    app.host.ws.repaint_requested = true;
+    assert!(app.frame_tick(0.0), "the request produces a redraw tick");
+    assert!(!app.frame_tick(0.0), "the request is consumed once");
 }
 
 #[test]

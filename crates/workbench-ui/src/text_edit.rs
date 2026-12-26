@@ -27,6 +27,9 @@ pub(crate) struct EditMount {
     pub seed: String,
     /// The command Enter runs (with `key` + `value`).
     pub commit: String,
+    /// The optional live-preview command (run once with the seed, then on
+    /// every input change).
+    pub preview: Option<String>,
 }
 
 /// Snapshot the open edit, if any and not yet mounted under `mounted_key`.
@@ -40,6 +43,7 @@ pub(crate) fn mount_for(core: &SharedCore, mounted_key: Option<&str>) -> Option<
         key: edit.key.clone(),
         seed: edit.buffer.clone(),
         commit: edit.commit_command().to_string(),
+        preview: edit.preview.clone(),
     })
 }
 
@@ -57,7 +61,16 @@ pub(crate) fn caption(core: &SharedCore) -> String {
 /// Close the open edit (Escape / close button / backdrop click).
 pub(crate) fn close(core: &SharedCore) {
     if let Ok(mut guard) = core.lock() {
+        let cancel = guard
+            .host
+            .ws
+            .text_edit
+            .as_ref()
+            .and_then(|edit| edit.cancel.clone());
         guard.host.ws.text_edit = None;
+        if let Some(cancel_cmd) = cancel {
+            let _ = guard.execute_command(&cancel_cmd, &wb::CommandArgs::default());
+        }
     }
 }
 
@@ -90,11 +103,21 @@ pub(crate) fn commit(
                 .with("key", key)
                 .with("value", value),
         );
+        let cancel = guard
+            .host
+            .ws
+            .text_edit
+            .as_ref()
+            .and_then(|edit| edit.cancel.clone());
         guard.host.ws.text_edit = None;
+        if let Some(cancel_cmd) = cancel {
+            let _ = guard.execute_command(&cancel_cmd, &wb::CommandArgs::default());
+        }
     }
 }
 
-/// Subscribe to the Input's Enter event: commit and close.
+/// Subscribe to the Input's Enter event (commit and close) and to input
+/// changes (run the edit's optional live-preview command).
 pub(crate) fn subscribe_enter(
     core: SharedCore,
     input: Entity<InputState>,
@@ -102,11 +125,36 @@ pub(crate) fn subscribe_enter(
     command: String,
     cx: &mut Context<crate::RootView>,
 ) -> Subscription {
-    cx.subscribe(&input, move |_, input, ev: &InputEvent, cx| {
-        if matches!(ev, InputEvent::PressEnter { .. }) {
+    let preview_key = key.clone();
+    cx.subscribe(&input, move |this: &mut crate::RootView, input, ev: &InputEvent, cx| match ev {
+        InputEvent::PressEnter { .. } => {
             commit(&core, &command, &key, &input, cx);
-            cx.notify();
+            this.repaint(cx);
         }
+        InputEvent::Change => {
+            let preview = {
+                let guard = lock(&core);
+                guard
+                    .host
+                    .ws
+                    .text_edit
+                    .as_ref()
+                    .and_then(|edit| edit.preview.clone())
+            };
+            if let Some(preview_cmd) = preview {
+                let value = input.read(cx).value().to_string();
+                if let Ok(mut guard) = core.lock() {
+                    let _ = guard.execute_command(
+                        &preview_cmd,
+                        &wb::CommandArgs::new()
+                            .with("key", preview_key.clone())
+                            .with("value", value),
+                    );
+                }
+                this.repaint(cx);
+            }
+        }
+        _ => {}
     })
 }
 
@@ -132,9 +180,9 @@ pub(crate) fn overlay_shell(
         // Escape propagates out of the Input; catch it here (and only here:
         // the backdrop click covers the pointer case).
         .on_action(cx.listener(
-            move |_: &mut crate::RootView, _: &Escape, _window: &mut Window, cx: &mut Context<'_, crate::RootView>| {
+            move |this: &mut crate::RootView, _: &Escape, _window: &mut Window, cx: &mut Context<'_, crate::RootView>| {
                 close(&core_esc);
-                cx.notify();
+                this.repaint(cx);
             },
         ));
 
@@ -171,9 +219,9 @@ pub(crate) fn overlay_shell(
                 .small()
                 .child(cancel)
                 .on_click(cx.listener(
-                    move |_: &mut crate::RootView, _: &ClickEvent, _: &mut Window, cx: &mut Context<'_, crate::RootView>| {
+                    move |this: &mut crate::RootView, _: &ClickEvent, _: &mut Window, cx: &mut Context<'_, crate::RootView>| {
                         close(&core_btn);
-                        cx.notify();
+                        this.repaint(cx);
                     },
                 )),
         );

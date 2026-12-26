@@ -129,6 +129,15 @@ enum SlotKey {
 
 // ---- Root view ----
 
+/// The open command-search palette (the S key): query text and the selected
+/// result index.
+struct CommandSearchState {
+    query: String,
+    selected: usize,
+}
+
+const COMMAND_SEARCH_LIMIT: usize = 10;
+
 struct RootView {
     core: SharedCore,
     last_render: web_time::Instant,
@@ -165,6 +174,8 @@ struct RootView {
     /// its Enter subscription.
     picker_mounted: bool,
     picker_input: Option<(gpui::Entity<gpui_component::input::InputState>, gpui::Subscription)>,
+    /// The command-search palette (opened with S).
+    search: Option<CommandSearchState>,
 }
 
 impl RootView {
@@ -205,6 +216,7 @@ impl RootView {
             edit_key: None,
             picker_mounted: false,
             picker_input: None,
+            search: None,
         }
     }
 }
@@ -452,6 +464,23 @@ impl RootView {
             lock(&self.core).window_activated();
         }
     }
+
+    /// Repaint this view and the cached dock panels. Safe inside a
+    /// `cx.listener` / subscription callback, where re-entering the root
+    /// entity via `Entity::update` would panic ("already being updated").
+    fn repaint(&mut self, cx: &mut Context<Self>) {
+        let panels = self
+            .dock
+            .as_ref()
+            .map(|dock| dock.panel_weaks())
+            .unwrap_or_default();
+        for panel in panels {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
+    }
 }
 
 impl Render for RootView {
@@ -643,9 +672,29 @@ impl Render for RootView {
         root_col = root_col
             .on_key_down({
                 let core_k = core.clone();
-                let weak_k = weak.clone();
-                move |ev: &KeyDownEvent, _w: &mut Window, cx: &mut App| {
+                cx.listener(move |this: &mut RootView, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<RootView>| {
                     let ks = &ev.keystroke;
+                    if this.search.is_some() {
+                        if handle_command_search_key(this, &core_k, ks, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                    if this.search.is_none()
+                        && ks.key.eq_ignore_ascii_case("s")
+                        && !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform
+                        && !lock(&core_k).host.ws.is_modal()
+                    {
+                        this.search = Some(CommandSearchState {
+                            query: String::new(),
+                            selected: 0,
+                        });
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     let Some(key) = wb::KeyCode::from_name(&ks.key) else {
                         return;
                     };
@@ -656,14 +705,20 @@ impl Render for RootView {
                         key,
                     };
                     if lock(&core_k).press_hotkey(hotkey) {
-                        notify(&weak_k, cx);
+                        this.repaint(cx);
                     }
-                }
+                })
             });
 
         // ---- The open dialog: below the text-edit overlay Settings' string rows open ----
         if let Some(overlay) = dialog::overlay(&core, &mut self.dialog_focus, window, cx) {
             root_col = root_col.child(modal_overlay(overlay));
+        }
+
+        // ---- Command search palette (the S key) ----
+        if self.search.is_some() {
+            let palette = render_command_search(&self.search, &core, cx);
+            root_col = root_col.child(modal_overlay(palette));
         }
 
         // ---- In-app file picker (open/save for OPFS and cloud stores):
@@ -691,6 +746,16 @@ impl Render for RootView {
         // changes); drop when it closes.
         if let Some(mount) = text_edit::mount_for(&core, self.edit_key.as_deref()) {
             let input = text_edit::create_input(&mount.seed, window, cx);
+            if let Some(preview) = &mount.preview {
+                if let Ok(mut guard) = core.lock() {
+                    let _ = guard.execute_command(
+                        preview,
+                        &wb::CommandArgs::new()
+                            .with("key", mount.key.clone())
+                            .with("value", mount.seed.clone()),
+                    );
+                }
+            }
             let sub = text_edit::subscribe_enter(
                 core.clone(),
                 input.clone(),
@@ -733,6 +798,233 @@ impl Render for RootView {
         // element, and this one must never pull it away from a panel or an input.
         root_col.child(div().absolute().size_0().track_focus(&self.keyboard_home))
     }
+}
+
+/// Handle one key while the command-search palette is open. Returns true
+/// when the key was consumed by the palette.
+fn handle_command_search_key(
+    this: &mut RootView,
+    core: &SharedCore,
+    ks: &gpui::Keystroke,
+    cx: &mut Context<RootView>,
+) -> bool {
+    let (query, selected) = match &this.search {
+        Some(search) => (search.query.clone(), search.selected),
+        None => return false,
+    };
+    match ks.key.as_str() {
+        "escape" => {
+            this.search = None;
+            cx.notify();
+            true
+        }
+        "enter" => {
+            let rows = lock(core).search_commands(&query, COMMAND_SEARCH_LIMIT);
+            if let Some(row) = rows.get(selected) {
+                let id = row.id.clone();
+                let result = lock(core).execute_command(&id, &wb::CommandArgs::default());
+                if let wb::CommandResult::Failed { error } = result {
+                    lock(core).host.log.error(error);
+                }
+                this.search = None;
+                this.repaint(cx);
+            }
+            true
+        }
+        "up" => {
+            if let Some(search) = this.search.as_mut() {
+                search.selected = selected.saturating_sub(1);
+            }
+            cx.notify();
+            true
+        }
+        "down" => {
+            let count = lock(core)
+                .search_commands(&query, COMMAND_SEARCH_LIMIT)
+                .len();
+            if let Some(search) = this.search.as_mut() {
+                if selected + 1 < count {
+                    search.selected = selected + 1;
+                }
+            }
+            cx.notify();
+            true
+        }
+        "backspace" => {
+            if let Some(search) = this.search.as_mut() {
+                search.query.pop();
+                search.selected = 0;
+            }
+            cx.notify();
+            true
+        }
+        "space" => {
+            if let Some(search) = this.search.as_mut() {
+                search.query.push(' ');
+                search.selected = 0;
+            }
+            cx.notify();
+            true
+        }
+        _ if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+            if ks.key.chars().count() == 1 {
+                let mut pushed = false;
+                if let Some(search) = this.search.as_mut() {
+                    search.query.push_str(&ks.key.to_lowercase());
+                    search.selected = 0;
+                    pushed = true;
+                }
+                if pushed {
+                    cx.notify();
+                }
+                pushed
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The command-search palette: a query line over the matched commands.
+fn render_command_search(
+    state: &Option<CommandSearchState>,
+    core: &SharedCore,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let (query, selected) = match state {
+        Some(search) => (search.query.clone(), search.selected),
+        None => (String::new(), 0),
+    };
+    let guard = lock(core);
+    let tr = |key: &str| guard.host.tr(key);
+    let no_matches = tr("No matching commands");
+    let placeholder = tr("Type a command name or keyword");
+    let hint = tr("Enter to run · Esc to cancel · Up/Down to choose");
+    let rows = guard.search_commands(&query, COMMAND_SEARCH_LIMIT);
+    let mut children: Vec<AnyElement> = Vec::new();
+    if rows.is_empty() {
+        children.push(
+            div()
+                .px_2()
+                .py_2()
+                .text_size(px(12.0))
+                .text_color(col(wb::Color::GRAY))
+                .child(no_matches)
+                .into_any_element(),
+        );
+    }
+    for (ix, row) in rows.iter().enumerate() {
+        let id = row.id.clone();
+        let core_row = core.clone();
+        let active = ix == selected.min(rows.len().saturating_sub(1));
+        let label = tr(&row.label);
+        let group = tr(&row.group);
+        let hotkey = row.hotkey.clone().unwrap_or_default();
+        let row_div = div()
+            .id(SharedString::from(format!("command-search-row-{ix}")))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .py_1()
+            .rounded(px(4.0))
+            .when(active, |row| row.bg(gpui::rgb(0x33363F)))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_size(px(13.0)).child(label))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(col(wb::Color::GRAY))
+                            .child(group),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(col(wb::Color::GRAY))
+                    .child(hotkey),
+            )
+            .on_click(cx.listener(
+                move |this: &mut RootView,
+                      _ev: &gpui::ClickEvent,
+                      _w: &mut Window,
+                      cx: &mut Context<RootView>| {
+                    let result = lock(&core_row).execute_command(&id, &wb::CommandArgs::default());
+                    if let wb::CommandResult::Failed { error } = result {
+                        lock(&core_row).host.log.error(error);
+                    }
+                    this.search = None;
+                    this.repaint(cx);
+                },
+            ));
+        children.push(row_div.into_any_element());
+    }
+    drop(guard);
+    let backdrop = div()
+        .id("command-search-backdrop")
+        .occlude()
+        .absolute()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .pt(px(96.0))
+        .bg(gpui::rgba(0x000000_30))
+        .on_click(cx.listener(
+            |this: &mut RootView,
+             _: &gpui::ClickEvent,
+             _: &mut Window,
+             cx: &mut Context<RootView>| {
+                this.search = None;
+                cx.notify();
+            },
+        ));
+    let prompt = if query.is_empty() { placeholder } else { query };
+    let card = div()
+        .id("command-search-card")
+        .flex()
+        .flex_col()
+        .w(px(560.0))
+        .max_h(px(420.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(col(theme::ui_theme().placeholder))
+        .bg(col(theme::ui_theme().bg))
+        .text_color(col(wb::Color::LIGHT_GRAY))
+        .p_2()
+        .gap_1()
+        .on_click(cx.listener(
+            |_: &mut RootView,
+             _: &gpui::ClickEvent,
+             _: &mut Window,
+             cx: &mut Context<RootView>| {
+                cx.stop_propagation();
+            },
+        ))
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .text_size(px(14.0))
+                .child(prompt),
+        )
+        .children(children)
+        .child(
+            div()
+                .px_2()
+                .text_size(px(11.0))
+                .text_color(col(wb::Color::GRAY))
+                .child(hint),
+        );
+    backdrop.child(card).into_any_element()
 }
 
 #[derive(Clone)]
@@ -1153,6 +1445,11 @@ fn launch_app(
         };
         let core_window = core.clone();
         let dock_window = dock.clone();
+        // Capture the root view entity as it is created: `active_window()`
+        // asks the platform for the focused window, which is `None` when the
+        // app launches without focus — and then the tick timer below has no
+        // view to notify, so every background result stays unrendered.
+        let mut root_entity: Option<gpui::Entity<RootView>> = None;
         let handle = cx
             .open_window(options, |window, cx| {
                 let core_close = core_window.clone();
@@ -1161,10 +1458,12 @@ fn launch_app(
                     window.refresh();
                     may_close
                 });
-                cx.new(|cx| {
+                let root = cx.new(|cx| {
                     cx.observe_window_activation(window, RootView::on_window_activation).detach();
                     RootView::new(core_window, dock_window, cx)
-                })
+                });
+                root_entity = Some(root.clone());
+                root
             })
             .expect("failed to open the window");
         cx.activate(true);
@@ -1172,10 +1471,6 @@ fn launch_app(
         // Platform tick timer: pumps task events, drives autosave, refreshes the context snapshot,
         // and schedules a frame when there is UI-visible work (a task running / events received /
         // dialog results).
-        let root_entity = cx
-            .active_window()
-            .and_then(|w| w.downcast::<RootView>())
-            .and_then(|h| h.entity(cx).ok());
         let weak_root = root_entity.as_ref().map(|e| e.downgrade());
         let core_loop = core.clone();
 
