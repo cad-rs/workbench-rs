@@ -143,6 +143,21 @@ pub(crate) fn render(
         );
     }
 
+    // External edits (a drag handle in the host, a preset, …) update the
+    // model value while the panel is open; mirror them into the InputState.
+    for field in &panel.fields {
+        let wb::CommandFieldKind::Number { value, .. } = &field.kind else {
+            continue;
+        };
+        if let Some(existing) = ui.inputs.get(&field.id) {
+            if existing.input.read(cx).value().as_ref() != value.as_str() {
+                existing
+                    .input
+                    .update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+            }
+        }
+    }
+
     let theme = theme::ui_theme();
     let mut rows: Vec<AnyElement> = Vec::new();
 
