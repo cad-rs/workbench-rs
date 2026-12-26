@@ -692,6 +692,31 @@ impl WorkspaceState {
         }
     }
 
+    /// Reorders the ribbon tabs: `order` names tabs in display order,
+    /// followed by any remaining tabs in registration order. The platform
+    /// Home tab (`app.home`), when present, is always pinned first.
+    pub fn order_ribbon_tabs(&mut self, order: &[String]) {
+        let mut ordered: Vec<RibbonTab> = Vec::with_capacity(self.ribbon.len());
+        let mut used = vec![false; self.ribbon.len()];
+        let mut ids: Vec<String> = Vec::with_capacity(order.len() + 1);
+        ids.push(RibbonTab::DEFAULT_TAB_ID.to_string());
+        ids.extend(order.iter().cloned());
+        for id in &ids {
+            if let Some(pos) = self.ribbon.iter().position(|t| t.id.0 == *id) {
+                if !used[pos] {
+                    used[pos] = true;
+                    ordered.push(self.ribbon[pos].clone());
+                }
+            }
+        }
+        for (pos, tab) in self.ribbon.iter().enumerate() {
+            if !used[pos] {
+                ordered.push(tab.clone());
+            }
+        }
+        self.ribbon = ordered;
+    }
+
     /// Switch the active Ribbon tab (stable ID).
     pub fn set_active_ribbon_tab(&mut self, id: &str) {
         if self.ribbon.iter().any(|t| t.id.0 == id) {

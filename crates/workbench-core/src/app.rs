@@ -1482,6 +1482,10 @@ pub struct WorkbenchAppBuilder {
     /// The ribbon tab shown when no saved layout names one (defaults to the
     /// first registered tab when None).
     default_ribbon_tab: Option<String>,
+    /// Product-defined ribbon tab display order (stable IDs). Named tabs lead
+    /// in this order; remaining tabs follow in registration order. The
+    /// platform Home tab stays pinned first.
+    ribbon_tab_order: Vec<String>,
     /// The UI theme name ("dark"/"light"); written as the settings default, user settings win.
     theme: String,
     /// The product's module resolver: given the module IDs a plugin declares, returns the
@@ -1540,6 +1544,7 @@ impl WorkbenchAppBuilder {
             gpu_requirements: None,
             ribbon_collapse_enabled: false,
             default_ribbon_tab: None,
+            ribbon_tab_order: Vec::new(),
             theme: "dark".to_string(),
             module_loader: None,
             #[cfg(feature = "account")]
@@ -1718,6 +1723,18 @@ impl WorkbenchAppBuilder {
         self
     }
 
+    /// Preferred display order for ribbon tabs (stable IDs): named tabs lead
+    /// in this order, remaining tabs follow in registration order. The
+    /// platform "Home" tab is always pinned first.
+    pub fn with_ribbon_tab_order<I, S>(mut self, tabs: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.ribbon_tab_order = tabs.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// Name the default document type (for products that register several document types).
     ///
     /// Without one, the first registered document type is used.
@@ -1866,6 +1883,7 @@ impl WorkbenchAppBuilder {
         for group in std::mem::take(&mut registry.toolbar) {
             host.ws.add_toolbar_group(group);
         }
+        host.ws.order_ribbon_tabs(&self.ribbon_tab_order);
         if let Some(tab) = &self.default_ribbon_tab {
             host.ws.set_active_ribbon_tab(tab);
         }

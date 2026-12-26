@@ -1062,6 +1062,80 @@ fn ribbon_default_tab_is_configurable() {
     assert_eq!(b.host.ws.active_ribbon_tab, "app.home");
 }
 
+struct OrderWb;
+
+impl wb::Workbench for OrderWb {
+    fn id(&self) -> wb::WorkbenchId {
+        wb::WorkbenchId::new("wb-order")
+    }
+    fn init(&self, reg: &mut wb::Registry) {
+        for (id, title) in [("wb.zeta", "Zeta"), ("wb.alpha", "Alpha"), ("wb.mid", "Mid")] {
+            reg.add_ribbon_tab(
+                wb::RibbonTab::new(id, title).groups(vec![wb::ToolbarGroup::new(
+                    format!("{id}.grp"),
+                    title,
+                )
+                .items(vec![wb::ToolbarItem::command("test.cmd")])]),
+            );
+        }
+    }
+}
+
+struct LegacyHomeWb;
+
+impl wb::Workbench for LegacyHomeWb {
+    fn id(&self) -> wb::WorkbenchId {
+        wb::WorkbenchId::new("wb-legacy-home")
+    }
+    fn init(&self, reg: &mut wb::Registry) {
+        reg.add_toolbar_group(
+            wb::ToolbarGroup::new("legacy.only", "Legacy")
+                .items(vec![wb::ToolbarItem::command("test.cmd")]),
+        );
+    }
+}
+
+#[test]
+fn ribbon_tab_order_pins_home_first_and_follows_product_order() {
+    let runtime = WorkbenchAppBuilder::new("test.ribbon.order", "Ribbon Order")
+        .with_workbench(RibbonWb)
+        .with_workbench(OrderWb)
+        .with_layout_path(std::env::temp_dir().join("workbench-rs-test").join("layout-ro.json"))
+        .with_ribbon_tab_order(["wb.alpha", "wb.mid"])
+        .build()
+        .expect("assembly failed");
+    let ids: Vec<&str> = runtime
+        .host
+        .ws
+        .ribbon
+        .iter()
+        .map(|t| t.id.0.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["app.home", "wb.alpha", "wb.mid", "wb.tools", "wb.zeta"],
+        "Home leads, product order follows, unlisted tabs keep registration order"
+    );
+}
+
+#[test]
+fn home_tab_is_pinned_first_even_when_created_from_legacy_groups() {
+    let runtime = WorkbenchAppBuilder::new("test.ribbon.legacyhome", "Legacy Home")
+        .with_workbench(OrderWb)
+        .with_workbench(LegacyHomeWb)
+        .with_layout_path(std::env::temp_dir().join("workbench-rs-test").join("layout-lh.json"))
+        .build()
+        .expect("assembly failed");
+    let ids: Vec<&str> = runtime
+        .host
+        .ws
+        .ribbon
+        .iter()
+        .map(|t| t.id.0.as_str())
+        .collect();
+    assert_eq!(ids, vec!["app.home", "wb.zeta", "wb.alpha", "wb.mid"]);
+}
+
 #[test]
 fn ribbon_active_tab_switch_and_layout_persistence() {
     let mut a = ribbon_app();
