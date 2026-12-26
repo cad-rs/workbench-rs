@@ -16,6 +16,7 @@ use gpui::{
     Hsla, KeyDownEvent, Pixels, Render, Rgba, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 
+use gpui_component::Sizable as _;
 use workbench_api as wb;
 use workbench_core::AppRuntime;
 
@@ -668,6 +669,62 @@ impl Render for RootView {
             .child(dock_element);
 
         root_col = root_col.child(render_status_bar(&status, core.clone(), weak.clone()));
+
+        // ---- Command-panel flyout (a registered panel shown beside the form) ----
+        let flyout_id = {
+            let mut guard = lock(&self.core);
+            let ws = &mut guard.host.ws;
+            if ws.command_panel.is_none() {
+                ws.command_flyout_open = false;
+                None
+            } else if ws.command_flyout_open {
+                ws.command_panel.as_ref().and_then(|p| p.flyout_panel.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(panel_id) = flyout_id {
+            let (content, _) = view_canvas(
+                self.views.clone(),
+                self.core.clone(),
+                self.scripts.clone(),
+                SlotKey::Panel(panel_id),
+            );
+            let core_close = core.clone();
+            let card = div()
+                .id("wb-command-flyout")
+                .occlude()
+                .absolute()
+                .left(px(8.0))
+                .top(px(104.0))
+                .w(px(260.0))
+                .h(px(420.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(col(theme::ui_theme().placeholder))
+                .bg(col(theme::ui_theme().bg))
+                .flex()
+                .flex_col()
+                .child(
+                    div().flex().justify_end().px(px(6.0)).pt(px(4.0)).child(
+                        gpui_component::button::Button::new("wb-command-flyout-close")
+                            .outline()
+                            .small()
+                            .child("×")
+                            .on_click(cx.listener(
+                                move |this: &mut RootView,
+                                      _: &gpui::ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<RootView>| {
+                                    lock(&core_close).host.ws.command_flyout_open = false;
+                                    this.repaint(cx);
+                                },
+                            )),
+                    ),
+                )
+                .child(div().flex_1().min_h(px(0.0)).child(content));
+            root_col = root_col.child(modal_overlay(card));
+        }
 
         // Keyboard shortcuts. Pointer input is not collected here: views are
         // element trees now, so a view registers its own handlers from its

@@ -589,6 +589,8 @@ pub struct WorkspaceState {
     /// collecting form values. The owning workbench rebuilds this snapshot on
     /// every draft change.
     pub command_panel: Option<crate::command_panel::CommandPanel>,
+    /// Whether the command panel's optional flyout panel is shown.
+    pub command_flyout_open: bool,
     /// The open in-app file picker (open/save for storage without an OS
     /// dialog); the frontend renders it while Some.
     pub file_picker: Option<crate::picker::FilePicker>,
@@ -632,6 +634,7 @@ impl WorkspaceState {
             url_to_open: None,
             text_edit: None,
             command_panel: None,
+            command_flyout_open: false,
             file_picker: None,
             #[cfg(feature = "account")]
             account: AccountPhase::default(),

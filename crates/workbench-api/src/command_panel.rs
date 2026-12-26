@@ -51,6 +51,11 @@ pub struct CommandPanel {
     pub can_ok: bool,
     /// The field currently owning the keyboard or a host pick (highlight).
     pub active_field: Option<String>,
+    /// Optional registered dock-panel id to show as a flyout beside the
+    /// panel (a host-provided companion view, e.g. an object tree).
+    pub flyout_panel: Option<String>,
+    /// Label of the flyout button; `None` shows a default caption.
+    pub flyout_label: Option<String>,
 }
 
 /// One labelled row of a [`CommandPanel`].

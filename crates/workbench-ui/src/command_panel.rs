@@ -161,38 +161,64 @@ pub(crate) fn render(
     let theme = theme::ui_theme();
     let mut rows: Vec<AnyElement> = Vec::new();
 
-    if let Some(icon) = &panel.icon {
-        rows.push(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_1()
+    {
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_1();
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1();
+        let title = match &panel.icon {
+            Some(icon) => title
+                .child(svg_icon(icon))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(svg_icon(icon))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(gpui::rgb(0xE6E6EA))
-                                .child(SharedString::from(panel.title.clone())),
-                        ),
-                )
-                .into_any_element(),
-        );
-    } else {
-        rows.push(
-            div()
-                .text_size(px(13.0))
-                .text_color(gpui::rgb(0xE6E6EA))
-                .child(SharedString::from(panel.title.clone()))
-                .into_any_element(),
-        );
+                        .text_size(px(13.0))
+                        .text_color(gpui::rgb(0xE6E6EA))
+                        .child(SharedString::from(panel.title.clone())),
+                ),
+            None => title.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(gpui::rgb(0xE6E6EA))
+                    .child(SharedString::from(panel.title.clone())),
+            ),
+        };
+        header = header.child(title);
+        if panel.flyout_panel.is_some() {
+            let core_f = core.clone();
+            let label = panel
+                .flyout_label
+                .clone()
+                .unwrap_or_else(|| lock(core).host.tr("Panel"));
+            header = header.child(
+                Button::new("wb-command-panel-flyout")
+                    .outline()
+                    .small()
+                    .child(SharedString::from(label))
+                    .on_click(cx.listener(
+                        move |_this: &mut WbPanel,
+                              _: &gpui::ClickEvent,
+                              window: &mut Window,
+                              cx: &mut Context<WbPanel>| {
+                            {
+                                let mut guard = lock(&core_f);
+                                guard.host.ws.command_flyout_open =
+                                    !guard.host.ws.command_flyout_open;
+                                guard.host.ws.repaint_requested = true;
+                            }
+                            cx.notify();
+                            window.refresh();
+                        },
+                    )),
+            );
+        }
+        rows.push(header.into_any_element());
     }
 
     for field in &panel.fields {
