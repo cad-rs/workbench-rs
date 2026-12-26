@@ -14,7 +14,7 @@ use gpui::{
     AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::Sizable as _;
 use workbench_api as wb;
@@ -116,6 +116,23 @@ pub(crate) fn commit(
     }
 }
 
+/// Commit the open edit with the Input's current value (the command panel's
+/// OK button).
+pub(crate) fn commit_current(
+    core: &SharedCore,
+    input: &Entity<InputState>,
+    cx: &mut Context<'_, crate::RootView>,
+) {
+    let (command, key) = {
+        let guard = lock(core);
+        let Some(edit) = guard.host.ws.text_edit.as_ref() else {
+            return;
+        };
+        (edit.commit_command().to_string(), edit.key.clone())
+    };
+    commit(core, &command, &key, input, cx);
+}
+
 /// Subscribe to the Input's Enter event (commit and close) and to input
 /// changes (run the edit's optional live-preview command).
 pub(crate) fn subscribe_enter(
@@ -165,10 +182,131 @@ pub(crate) fn subscribe_enter(
 pub(crate) fn overlay_shell(
     caption: &str,
     core: &SharedCore,
+    input: &Entity<InputState>,
     input_slot: Div,
     cx: &mut Context<crate::RootView>,
 ) -> gpui::Stateful<Div> {
     let theme = theme::ui_theme();
+    let modeless = lock(core)
+        .host
+        .ws
+        .text_edit
+        .as_ref()
+        .is_some_and(|edit| edit.preview.is_some());
+
+    if modeless {
+        // Live-preview commands use a floating command panel instead of the
+        // modal backdrop: the viewport stays interactive, so the user can
+        // orbit/pan while tuning the value and watch the preview follow.
+        let (hint, cancel, ok) = {
+            let guard = lock(core);
+            (
+                guard.host.tr("Type a value · Enter to apply · Esc to cancel"),
+                guard.host.tr("Cancel"),
+                guard.host.tr("OK"),
+            )
+        };
+        let core_esc = core.clone();
+        let core_cancel = core.clone();
+        let core_ok = core.clone();
+        let input_ok = input.clone();
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(col(wb::Color::GRAY))
+                    .child(hint),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("text-edit-close")
+                            .outline()
+                            .small()
+                            .child(cancel)
+                            .on_click(cx.listener(
+                                move |this: &mut crate::RootView,
+                                      _: &ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<'_, crate::RootView>| {
+                                    close(&core_cancel);
+                                    this.repaint(cx);
+                                },
+                            )),
+                    )
+                    .child(
+                        Button::new("command-panel-ok")
+                            .primary()
+                            .small()
+                            .child(ok)
+                            .on_click(cx.listener(
+                                move |this: &mut crate::RootView,
+                                      _: &ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<'_, crate::RootView>| {
+                                    commit_current(&core_ok, &input_ok, cx);
+                                    this.repaint(cx);
+                                },
+                            )),
+                    ),
+            );
+        let card = div()
+            .id("command-panel-card")
+            .w_full()
+            .flex()
+            .flex_col()
+            .p(px(12.0))
+            .gap(px(8.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(col(theme.placeholder))
+            .bg(col(theme.bg))
+            .text_color(col(wb::Color::LIGHT_GRAY))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(col(wb::Color::ACCENT))
+                            .child("●"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.0))
+                            .child(SharedString::from(caption.to_string())),
+                    ),
+            )
+            .child(input_slot)
+            .child(footer);
+        let layer = div()
+            .id("command-panel-layer")
+            .absolute()
+            .top(px(158.0))
+            .right(px(340.0))
+            .w(px(380.0))
+            .on_action(cx.listener(
+                move |this: &mut crate::RootView,
+                      _: &Escape,
+                      _window: &mut Window,
+                      cx: &mut Context<'_, crate::RootView>| {
+                    close(&core_esc);
+                    this.repaint(cx);
+                },
+            ))
+            .child(card);
+        return layer;
+    }
 
     let core_bg = core.clone();
     let core_esc = core.clone();

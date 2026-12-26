@@ -784,7 +784,7 @@ impl Render for RootView {
                 .border_1()
                 .border_color(col(theme::ui_theme().placeholder))
                 .child(gpui_component::input::Input::new(input));
-            let overlay = text_edit::overlay_shell(&caption, &core, input_slot, cx);
+            let overlay = text_edit::overlay_shell(&caption, &core, input, input_slot, cx);
             root_col = root_col.child(modal_overlay(overlay));
         }
 

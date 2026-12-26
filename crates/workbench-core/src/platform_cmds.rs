@@ -89,6 +89,10 @@ fn register_builtin_locales(registry: &mut Registry) {
             ("No matching commands", "没有匹配的命令"),
             ("Enter to run · Esc to cancel · Up/Down to choose",
              "Enter 运行 · Esc 取消 · ↑↓ 选择"),
+            // Floating command panel (live preview value prompts).
+            ("OK", "确定"),
+            ("Type a value · Enter to apply · Esc to cancel",
+             "输入数值 · Enter 应用 · Esc 取消"),
             // Settings dialog rows.
             ("Language", "语言"),
             ("Theme", "主题"),
