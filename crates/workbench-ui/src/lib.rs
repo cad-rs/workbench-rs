@@ -1463,7 +1463,10 @@ fn launch_app(
                     RootView::new(core_window, dock_window, cx)
                 });
                 root_entity = Some(root.clone());
-                root
+                // gpui-component's presentation layers (managed tooltips,
+                // notifications, native-menu fallback) only exist under a
+                // Root: it registers the per-window WindowState plugin.
+                cx.new(|cx| gpui_component::Root::new(root, window, cx))
             })
             .expect("failed to open the window");
         cx.activate(true);
