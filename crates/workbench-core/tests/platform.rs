@@ -1578,6 +1578,10 @@ fn autosave_recovers_after_crash_and_clears_after_clean_exit() {
     let c = session();
     assert!(!c.host.docs.docs().any(|d| d.title.starts_with("[Recovered]")));
     assert!(c.state().keys("autosave/").is_empty());
+    assert!(
+        c.state().read("autosave/session.clean").is_none(),
+        "the clean-exit marker is consumed at startup"
+    );
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

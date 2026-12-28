@@ -125,6 +125,10 @@ pub struct AppRuntime {
     io_done_rx: std::sync::mpsc::Receiver<api::UiThen>,
     /// I/O started and not yet drained.
     io_pending: usize,
+    /// Web crash-recovery read of the OPFS autosave area; lands on a later
+    /// tick (`None` on desktop and once the read is drained).
+    #[cfg(target_arch = "wasm32")]
+    web_recovery: Option<std::sync::mpsc::Receiver<Vec<(String, Vec<u8>)>>>,
 }
 
 /// A UI action waiting for the user to pick a file
@@ -475,6 +479,10 @@ impl AppRuntime {
     /// background task count then lags).
     pub fn frame_tick(&mut self, dt_secs: f32) -> bool {
         let mut changed = self.drain_io();
+        #[cfg(target_arch = "wasm32")]
+        {
+            changed |= self.poll_web_recovery();
+        }
         if std::mem::take(&mut self.host.ws.repaint_requested) {
             changed = true;
         }
@@ -647,15 +655,50 @@ impl AppRuntime {
     /// autosaves must not pop up after some later crash.
     fn restore_session(&mut self) {
         if self.state.read(CLEAN_EXIT).is_some() {
+            // Consume the marker: a clean exit is only attested once, so a
+            // crash later in THIS session still recovers its autosaves.
+            self.state.remove(CLEAN_EXIT);
             for key in self.state.keys(AUTOSAVE_DIR) {
                 self.state.remove(&key);
             }
+            #[cfg(target_arch = "wasm32")]
+            product_kit::opfs::clear_background(AUTOSAVE_DIR);
             return;
         }
         self.host
             .log
             .warn("[Session] The last session did not exit cleanly; recovering autosaves…");
         self.recover_autosaves();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            product_kit::opfs::read_all_background(AUTOSAVE_DIR, tx);
+            self.web_recovery = Some(rx);
+        }
+    }
+
+    /// Drain the background OPFS autosave read (web): recover the documents
+    /// and remove the consumed entries from browser storage.
+    #[cfg(target_arch = "wasm32")]
+    fn poll_web_recovery(&mut self) -> bool {
+        let Some(rx) = self.web_recovery.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(entries) => {
+                self.web_recovery = None;
+                let removed = self.recover_autosave_entries(entries);
+                for key in removed {
+                    product_kit::opfs::remove_background(&key);
+                }
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.web_recovery = None;
+                false
+            }
+        }
     }
 
     fn view_refusal(&self, type_id: &ViewTypeId) -> Option<String> {
@@ -831,6 +874,29 @@ impl AppRuntime {
     /// clean exit, so a user going back to that build can still get it.
     fn recover_autosaves(&mut self) {
         let keys = self.state.keys(AUTOSAVE_DIR);
+        let entries: Vec<(String, Vec<u8>)> = keys
+            .into_iter()
+            .filter_map(|key| {
+                let bytes = self.state.read(&key)?;
+                Some((key, bytes))
+            })
+            .collect();
+        let removed = self.recover_autosave_entries(entries);
+        for key in removed {
+            self.state.remove(&key);
+        }
+    }
+
+    /// Recover the documents in `entries` (pairs of state-store key and
+    /// bytes) and return the keys consumed by successful recoveries. An entry
+    /// that can't be recovered, such as one from a newer build, stays until
+    /// the next clean exit, so a user going back to that build can still get
+    /// it.
+    fn recover_autosave_entries(&mut self, entries: Vec<(String, Vec<u8>)>) -> Vec<String> {
+        use std::collections::BTreeMap;
+        let entries: BTreeMap<String, Vec<u8>> = entries.into_iter().collect();
+        let keys: Vec<String> = entries.keys().cloned().collect();
+        let mut removed = Vec::new();
         let mut recovered = 0;
         for (meta_key, stem) in keys.iter().filter_map(|k| Some((k, k.strip_suffix(".json")?))) {
             // The content entry of the same name; its extension is the document type's
@@ -840,10 +906,9 @@ impl AppRuntime {
                     .is_some_and(|ext| ext != "json")
             });
             let Some(content_key) = content else { continue };
-            let Some(meta) = self
-                .state
-                .read(meta_key)
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            let Some(meta) = entries
+                .get(meta_key)
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
             else {
                 continue;
             };
@@ -859,8 +924,8 @@ impl AppRuntime {
                 .docs
                 .type_for(content_key)
                 .and_then(|type_id| {
-                    let bytes = self.state.read(content_key).ok_or("The content is gone")?;
-                    self.host.docs.open_bytes(&type_id, &title, None, &bytes)
+                    let bytes = entries.get(content_key).ok_or("The content is gone")?;
+                    self.host.docs.open_bytes(&type_id, &title, None, bytes)
                 });
             match restored {
                 Ok(id) => {
@@ -868,8 +933,8 @@ impl AppRuntime {
                         d.dirty = true; // recovered content is saved only once the user confirms
                     }
                     self.host.docs.set_active(Some(id));
-                    self.state.remove(meta_key);
-                    self.state.remove(content_key);
+                    removed.push(meta_key.clone());
+                    removed.push(content_key.clone());
                     recovered += 1;
                 }
                 Err(e) => self
@@ -884,6 +949,7 @@ impl AppRuntime {
                  (marked unsaved, please review and save them)"
             ));
         }
+        removed
     }
 
     // ---- Frame stats (phase 5: diagnostics panel) ----
@@ -2100,6 +2166,8 @@ impl WorkbenchAppBuilder {
             io_done_tx,
             io_done_rx,
             io_pending: 0,
+            #[cfg(target_arch = "wasm32")]
+            web_recovery: None,
             entitlements: None,
             autosaved: HashMap::new(),
         };
