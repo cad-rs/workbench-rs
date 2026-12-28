@@ -101,6 +101,9 @@ pub fn document_type() -> DocumentTypeDef {
             Some(ViewTypeId::new("example.canvas"))
         }),
         undo_hooks: None,
+        prepare_save: None,
+        on_saved: None,
+        on_open: None,
         source: None,
     }
 }

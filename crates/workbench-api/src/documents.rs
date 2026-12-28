@@ -140,6 +140,19 @@ pub struct DocumentTypeDef {
     pub open_view: Option<fn(&dyn DocumentContent) -> Option<crate::ids::ViewTypeId>>,
     /// Delegated undo hooks (None = the platform's snapshot undo, see [`UndoHooks`]).
     pub undo_hooks: Option<UndoHooks>,
+    /// Called before a save encodes the content, so the domain can stamp
+    /// metadata that belongs to the save itself (`modified_at`, a content
+    /// digest, the document name). None = nothing to prepare.
+    pub prepare_save: Option<fn(&mut dyn DocumentContent)>,
+    /// Called after a successful save with the content, the file it now
+    /// lives at, and the bytes written. The domain may record a version in
+    /// a project's local store. None = nothing to record.
+    pub on_saved: Option<fn(&mut dyn DocumentContent, &Location, &[u8])>,
+    /// Called after a file is decoded and before the document is added, with
+    /// the location it was opened from. The domain can attach runtime state
+    /// that the bytes do not carry (a relative-link anchor directory).
+    /// None = nothing to attach.
+    pub on_open: Option<fn(&mut dyn DocumentContent, &Location)>,
     /// The plugin this document type was contributed by, if any.
     pub source: Option<String>,
 }
@@ -167,6 +180,12 @@ pub struct Document {
     pub title: String,
     /// The file the document was opened from or last saved to.
     pub location: Option<Location>,
+    /// The file's stamp as the document last read or wrote it: the conflict
+    /// guard compares the file on disk against this before a save.
+    pub file_stamp: Option<crate::storage::FileStamp>,
+    /// The document is read-only: its file is read-only on disk, or the user
+    /// opened it read-only because another app holds the lock.
+    pub read_only: bool,
     /// The file format version the document was upgraded from when it was opened. The file
     /// itself stays in that version until the next successful save.
     pub upgraded_from: Option<u32>,
@@ -253,6 +272,20 @@ impl DocumentService {
         self.docs.iter()
     }
 
+    /// The open document tied to `location`, if one is. Local paths compare
+    /// by file identity, so a symlink or a relative path finds the same
+    /// document as the path it was opened with.
+    pub fn find_by_location(&self, location: &Location) -> Option<DocumentId> {
+        self.docs
+            .iter()
+            .find(|doc| {
+                doc.location
+                    .as_ref()
+                    .is_some_and(|open| open.same_file(location))
+            })
+            .map(|doc| doc.id)
+    }
+
     pub fn has_unsaved(&self) -> bool {
         self.docs.iter().any(|doc| doc.dirty)
     }
@@ -273,6 +306,34 @@ impl DocumentService {
     /// does not exist / is closed).
     pub fn revision(&self, id: DocumentId) -> Option<u64> {
         self.get(id).map(|d| d.revision)
+    }
+
+    /// Record the file's stamp as the document last read or wrote it, and
+    /// follow its read-only flag.
+    pub fn set_file_stamp(&mut self, id: DocumentId, stamp: crate::storage::FileStamp) {
+        if let Some(doc) = self.get_mut(id) {
+            doc.read_only = stamp.read_only;
+            doc.file_stamp = Some(stamp);
+        }
+    }
+
+    /// Mark the document read-only (or writable again) without touching its
+    /// file stamp: an advisory lock or an explicit Open Read-Only.
+    pub fn set_read_only(&mut self, id: DocumentId, read_only: bool) {
+        if let Some(doc) = self.get_mut(id) {
+            doc.read_only = read_only;
+        }
+    }
+
+    /// Whether the document refuses edits.
+    pub fn is_read_only(&self, id: DocumentId) -> bool {
+        self.get(id).is_some_and(|doc| doc.read_only)
+    }
+
+    /// Whether a save is in flight (a refused conflict counts until the
+    /// user chooses what to do with it).
+    pub fn is_saving(&self, id: DocumentId) -> bool {
+        self.get(id).is_some_and(|doc| doc.saving)
     }
 
     /// Typed read-only access to a document's content.
@@ -309,6 +370,8 @@ impl DocumentService {
             type_id,
             title,
             location,
+            file_stamp: None,
+            read_only: false,
             upgraded_from,
             dirty: false,
             revision: 0,
@@ -330,6 +393,9 @@ impl DocumentService {
         undoable: bool,
         new_content: Box<dyn DocumentContent>,
     ) -> Result<u64, String> {
+        if self.is_read_only(id) {
+            return Err("The document is read-only".to_string());
+        }
         let delegated = self.undo_hooks_of(id).is_some();
         let doc = self.get_mut(id).ok_or_else(|| format!("No such document: {id:?}"))?;
         if !delegated {
@@ -369,6 +435,9 @@ impl DocumentService {
         undoable: bool,
         f: impl FnOnce(&mut T),
     ) -> Result<u64, String> {
+        if self.is_read_only(id) {
+            return Err("The document is read-only".to_string());
+        }
         let delegated = self.undo_hooks_of(id).is_some();
         let type_ok = self
             .get(id)
@@ -466,6 +535,9 @@ impl DocumentService {
     }
 
     pub fn undo(&mut self, id: DocumentId) -> Result<String, String> {
+        if self.is_read_only(id) {
+            return Err("The document is read-only".to_string());
+        }
         if let Some(hooks) = self.undo_hooks_of(id) {
             let doc = self.get_mut(id).ok_or_else(|| format!("No such document: {id:?}"))?;
             let label = (hooks.undo)(doc.content.as_mut())?;
@@ -486,6 +558,9 @@ impl DocumentService {
     }
 
     pub fn redo(&mut self, id: DocumentId) -> Result<String, String> {
+        if self.is_read_only(id) {
+            return Err("The document is read-only".to_string());
+        }
         if let Some(hooks) = self.undo_hooks_of(id) {
             let doc = self.get_mut(id).ok_or_else(|| format!("No such document: {id:?}"))?;
             let label = (hooks.redo)(doc.content.as_mut())?;
@@ -554,6 +629,28 @@ impl DocumentService {
         location: Option<Location>,
         bytes: &[u8],
     ) -> Result<DocumentId, String> {
+        let (mut content, upgraded_from) = self.decode_bytes(type_id, title, bytes)?;
+        if let (Some(on_open), Some(location)) =
+            (self.type_of(type_id).and_then(|def| def.on_open), location.as_ref())
+        {
+            on_open(content.as_mut(), location);
+        }
+        Ok(self.push(
+            type_id.clone(),
+            title.to_string(),
+            location,
+            upgraded_from,
+            content,
+        ))
+    }
+
+    /// Decode `bytes` through the type's format upgrade and deserializer.
+    fn decode_bytes(
+        &self,
+        type_id: &DocumentTypeId,
+        title: &str,
+        bytes: &[u8],
+    ) -> Result<(Box<dyn DocumentContent>, Option<u32>), String> {
         let def = self
             .type_of(type_id)
             .ok_or_else(|| format!("Unregistered document type: {type_id}"))?;
@@ -562,7 +659,35 @@ impl DocumentService {
             None => (Cow::Borrowed(bytes), None),
         };
         let content = (def.deserialize)(&bytes)?;
-        Ok(self.push(type_id.clone(), title.to_string(), location, upgraded_from, content))
+        Ok((content, upgraded_from))
+    }
+
+    /// Replace a document's content with the bytes of its file again
+    /// (Revert to Saved): the file is decoded through the same upgrade path
+    /// as an open, the undo history is dropped, and the document is clean.
+    pub fn revert_bytes(&mut self, id: DocumentId, bytes: &[u8]) -> Result<(), String> {
+        let type_id = self
+            .get(id)
+            .ok_or_else(|| format!("No such document: {id:?}"))?
+            .type_id
+            .clone();
+        let title = self.get(id).map(|doc| doc.title.clone()).unwrap_or_default();
+        let (mut content, upgraded_from) = self.decode_bytes(&type_id, &title, bytes)?;
+        if let Some(location) = self.get(id).and_then(|doc| doc.location.clone()) {
+            if let Some(on_open) = self.type_of(&type_id).and_then(|def| def.on_open) {
+                on_open(content.as_mut(), &location);
+            }
+        }
+        let doc = self
+            .get_mut(id)
+            .ok_or_else(|| format!("No such document: {id:?}"))?;
+        doc.content = content;
+        doc.upgraded_from = upgraded_from;
+        doc.history.clear();
+        doc.history_pos = 0;
+        doc.dirty = false;
+        doc.revision += 1;
+        Ok(())
     }
 
     /// Encode a document to save it to `target`, or to its own file when
@@ -575,24 +700,51 @@ impl DocumentService {
         id: DocumentId,
         target: Option<Location>,
     ) -> Result<(PendingSave, Vec<u8>), String> {
-        let doc = self.get(id).ok_or_else(|| format!("No such document: {id:?}"))?;
-        if doc.saving {
-            return Err(format!("Document \"{}\" is already being saved", doc.title));
+        let is_save_as = target.is_some();
+        let (location, revision, keep_old_at, prepare, expected_stamp, read_only) = {
+            let doc = self.get(id).ok_or_else(|| format!("No such document: {id:?}"))?;
+            if doc.saving {
+                return Err(format!("Document \"{}\" is already being saved", doc.title));
+            }
+            if doc.read_only && !is_save_as {
+                return Err(format!(
+                    "Document \"{}\" is read-only; use Save As",
+                    doc.title
+                ));
+            }
+            let location = target
+                .or_else(|| doc.location.clone())
+                .ok_or_else(|| format!("Document \"{}\" has no file yet; use Save As", doc.title))?;
+            let revision = doc.revision;
+            let keep_old_at = doc
+                .upgraded_from
+                .filter(|_| doc.location.as_ref() == Some(&location))
+                .map(|version| location.tagged(&format!("v{version}")));
+            let prepare = self.type_of(&doc.type_id).and_then(|def| def.prepare_save);
+            (
+                location,
+                revision,
+                keep_old_at,
+                prepare,
+                doc.file_stamp.clone(),
+                doc.read_only,
+            )
+        };
+        if let Some(prepare) = prepare {
+            if let Some(doc) = self.get_mut(id) {
+                prepare(doc.content.as_mut());
+            }
         }
-        let location = target
-            .or_else(|| doc.location.clone())
-            .ok_or_else(|| format!("Document \"{}\" has no file yet; use Save As", doc.title))?;
-        let revision = doc.revision;
-        let keep_old_at = doc
-            .upgraded_from
-            .filter(|_| doc.location.as_ref() == Some(&location))
-            .map(|version| location.tagged(&format!("v{version}")));
         let bytes = self.encode(id)?;
+        let written_stamp = crate::storage::FileStamp::from_bytes(&bytes, read_only && !is_save_as);
         let save = PendingSave {
             doc: id,
             location,
             keep_old_at,
             revision,
+            expected_stamp,
+            written_stamp,
+            written_bytes: bytes.clone(),
         };
         self.get_mut(id).expect("checked above").saving = true;
         Ok((save, bytes))
@@ -606,6 +758,17 @@ impl DocumentService {
         save: PendingSave,
         written: Result<(), String>,
     ) -> Result<Location, String> {
+        let type_id = self
+            .get(save.doc)
+            .ok_or_else(|| {
+                format!(
+                    "The document was closed; the result of saving to {} was discarded",
+                    save.location
+                )
+            })?
+            .type_id
+            .clone();
+        let on_saved = self.type_of(&type_id).and_then(|def| def.on_saved);
         let doc = self
             .get_mut(save.doc)
             .ok_or_else(|| {
@@ -616,6 +779,8 @@ impl DocumentService {
             })?;
         doc.saving = false;
         written?;
+        doc.file_stamp = Some(save.written_stamp.clone());
+        doc.read_only = save.written_stamp.read_only;
         doc.upgraded_from = None;
         if doc.location.as_ref() != Some(&save.location) {
             let stem = save.location.file_stem();
@@ -626,6 +791,9 @@ impl DocumentService {
         }
         if doc.revision == save.revision {
             doc.dirty = false;
+        }
+        if let Some(on_saved) = on_saved {
+            on_saved(doc.content.as_mut(), &save.location, &save.written_bytes);
         }
         Ok(save.location)
     }
@@ -641,8 +809,33 @@ pub struct PendingSave {
     /// a file in an older format: that copy is what older builds can still open, and the way
     /// back should an upgrade step turn out wrong.
     pub keep_old_at: Option<Location>,
+    /// The file's stamp when the save began: the conflict guard compares the
+    /// file on disk against this before writing.
+    pub expected_stamp: Option<crate::storage::FileStamp>,
+    /// The stamp of the bytes this save writes (content digest, read-only).
+    pub written_stamp: crate::storage::FileStamp,
+    /// The bytes written, kept for the domain's `on_saved` hook.
+    pub written_bytes: Vec<u8>,
     /// The revision that was encoded.
     revision: u64,
+}
+
+/// How a checked save ended: written, or refused because the file on disk
+/// changed since the document last read or wrote it.
+pub enum SaveOutcome {
+    /// The bytes were written and the document now lives at this location.
+    Saved(Location),
+    /// The file changed outside the document. Nothing was written; the save
+    /// and its bytes are handed back so the user can overwrite, save a copy,
+    /// or cancel.
+    Conflict {
+        /// The save that was refused.
+        save: PendingSave,
+        /// The bytes that were about to be written.
+        bytes: Vec<u8>,
+        /// The file's current stamp.
+        current: crate::storage::FileStamp,
+    },
 }
 
 impl Default for DocumentService {
@@ -670,6 +863,9 @@ mod tests {
             format: None,
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         })
         .unwrap();
@@ -714,6 +910,9 @@ mod tests {
             format: Some(FORMAT),
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         })
         .unwrap();
@@ -871,5 +1070,112 @@ mod tests {
         assert!(error.contains("wrote file format 2 instead of 3"), "{error}");
         assert!(docs.begin_save(id, None).is_err(), "and no save was left in flight");
         assert!(!docs.get(id).unwrap().saving);
+    }
+
+    #[test]
+    fn on_saved_runs_after_a_successful_save() {
+        use std::sync::Mutex;
+        static SAVED: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+        fn record_saved(
+            _content: &mut dyn DocumentContent,
+            location: &Location,
+            bytes: &[u8],
+        ) {
+            SAVED
+                .lock()
+                .unwrap()
+                .push((location.key.clone(), bytes.to_vec()));
+        }
+        SAVED.lock().unwrap().clear();
+        let mut docs = DocumentService::new();
+        docs.register_type(DocumentTypeDef {
+            id: DocumentTypeId::new("test.saved"),
+            title: "Saved".into(),
+            extensions: vec!["saved".into()],
+            create_default: || Box::new(Text("hello".into())),
+            serialize: |c| Ok(c.as_any().downcast_ref::<Text>().unwrap().0.clone().into_bytes()),
+            deserialize: |b| Ok(Box::new(Text(String::from_utf8_lossy(b).into_owned()))),
+            format: None,
+            open_view: None,
+            undo_hooks: None,
+            prepare_save: None,
+            on_saved: Some(record_saved),
+            on_open: None,
+            source: None,
+        })
+        .unwrap();
+        let id = docs
+            .create(&DocumentTypeId::new("test.saved"), "s")
+            .unwrap();
+        let (save, _) = docs
+            .begin_save(id, Some(Location::new("mem", "s.saved")))
+            .unwrap();
+        docs.finish_save(save, Ok(())).unwrap();
+        let saved = SAVED.lock().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, "s.saved");
+        assert_eq!(saved[0].1, b"hello");
+    }
+
+    #[test]
+    fn prepare_save_runs_before_the_bytes_are_encoded() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PREPARED: AtomicUsize = AtomicUsize::new(0);
+        let mut docs = DocumentService::new();
+        docs.register_type(DocumentTypeDef {
+            id: DocumentTypeId::new("test.prepared"),
+            title: "Prepared".into(),
+            extensions: vec!["prep".into()],
+            create_default: || Box::new(Text(String::new())),
+            serialize: |c| Ok(c.as_any().downcast_ref::<Text>().unwrap().0.clone().into_bytes()),
+            deserialize: |b| Ok(Box::new(Text(String::from_utf8_lossy(b).into_owned()))),
+            format: None,
+            open_view: None,
+            undo_hooks: None,
+            prepare_save: Some(|_| {
+                PREPARED.fetch_add(1, Ordering::SeqCst);
+            }),
+            on_saved: None,
+            on_open: None,
+            source: None,
+        })
+        .unwrap();
+        let id = docs
+            .create(&DocumentTypeId::new("test.prepared"), "p")
+            .unwrap();
+        let (save, _) = docs
+            .begin_save(id, Some(Location::new("mem", "p.prep")))
+            .unwrap();
+        assert_eq!(PREPARED.load(Ordering::SeqCst), 1);
+        docs.finish_save(save, Ok(())).unwrap();
+    }
+
+    #[test]
+    fn finding_a_document_by_location_uses_file_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "rcad_doc_identity_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let (mut docs, _) = service();
+        let location = Location::local(&file);
+        let id = docs
+            .open_bytes(
+                &DocumentTypeId::new("test.text"),
+                "a",
+                Some(location.clone()),
+                b"x",
+            )
+            .unwrap();
+        assert_eq!(docs.find_by_location(&location), Some(id));
+        let alias = Location::local(dir.join(".").join("a.txt"));
+        assert_eq!(docs.find_by_location(&alias), Some(id));
+        assert_eq!(
+            docs.find_by_location(&Location::local(dir.join("b.txt"))),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

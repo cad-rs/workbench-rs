@@ -154,8 +154,9 @@ fn prepare_probe_document(app: &mut AppRuntime, title: &str) -> bool {
 /// entry).
 fn read_autosaved_bytes(app: &AppRuntime, title: &str) -> Option<Vec<u8>> {
     let state = app.state();
+    let id = app.host.docs.docs().find(|doc| doc.title == title)?.id;
     let key = state
-        .keys(&crate::app::autosave_stem(title))
+        .keys(&crate::app::autosave_stem(id, title))
         .into_iter()
         .find(|key| !key.ends_with(".json"))?;
     state.read(&key)

@@ -22,7 +22,10 @@ pub(crate) fn overlay(
     let (open, on_top) = {
         let guard = lock(core);
         let ws = &guard.host.ws;
-        (ws.dialog, ws.text_edit.is_none() && ws.file_picker.is_none())
+        (
+            ws.dialog,
+            ws.text_edit.is_none() && ws.file_picker.is_none() && ws.file_conflict.is_none(),
+        )
     };
     focus.sync(open.is_some(), on_top, window, cx);
     Some(match open? {
@@ -30,6 +33,7 @@ pub(crate) fn overlay(
         wb::PlatformDialog::Settings => crate::settings::overlay(core, focus, cx),
         wb::PlatformDialog::Shortcuts => crate::shortcuts::overlay(core, focus, cx),
         wb::PlatformDialog::UnsavedChanges => crate::unsaved::overlay(core, focus, cx),
+        wb::PlatformDialog::FileChanged => crate::file_changed::overlay(core, focus, cx),
     })
 }
 

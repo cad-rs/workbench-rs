@@ -11,10 +11,16 @@ use api::{
 
 pub const NEW_DOCUMENT: &str = "app.new_document";
 pub const OPEN_DOCUMENT: &str = "app.open_document";
+pub const OPEN_RECENT: &str = "app.open_recent";
+pub const CLEAR_RECENT: &str = "app.recent.clear";
 pub const SAVE_DOCUMENT: &str = "app.save_document";
 pub const SAVE_DOCUMENT_AS: &str = "app.save_document_as";
+pub const REVERT_DOCUMENT: &str = "app.revert_document";
 pub const IMPORT_DOCUMENT: &str = "app.import_document";
 pub const EXPORT_DOCUMENT: &str = "app.export_document";
+pub const SAVE_CONFLICT_OVERWRITE: &str = "app.save_conflict.overwrite";
+pub const SAVE_CONFLICT_COPY: &str = "app.save_conflict.copy";
+pub const SAVE_CONFLICT_CANCEL: &str = "app.save_conflict.cancel";
 pub const UNDO: &str = "app.undo";
 pub const REDO: &str = "app.redo";
 pub const CLOSE_ACTIVE_VIEW: &str = "app.close_active_view";
@@ -203,6 +209,78 @@ fn register_builtin_settings(registry: &mut Registry) {
         default: serde_json::json!(30),
         scope: SettingScope::User,
     });
+    // Where the file dialogs open. Empty = the folder used last.
+    registry.register_setting(SettingSpec {
+        key: "files.last_folder".into(),
+        label: "Last folder".into(),
+        group: "Files".into(),
+        kind: SettingKind::Str,
+        default: serde_json::json!(""),
+        scope: SettingScope::User,
+    });
+    registry.register_setting(SettingSpec {
+        key: "files.designs_folder".into(),
+        label: "Designs folder".into(),
+        group: "Files".into(),
+        kind: SettingKind::Str,
+        default: serde_json::json!(""),
+        scope: SettingScope::User,
+    });
+    registry.register_setting(SettingSpec {
+        key: "files.exports_folder".into(),
+        label: "Exports folder".into(),
+        group: "Files".into(),
+        kind: SettingKind::Str,
+        default: serde_json::json!(""),
+        scope: SettingScope::User,
+    });
+    // A JSON array of local paths, newest first (bounded by the recorder).
+    registry.register_setting(SettingSpec {
+        key: "files.recent".into(),
+        label: "Recent files".into(),
+        group: "Files".into(),
+        kind: SettingKind::Str,
+        default: serde_json::json!("[]"),
+        scope: SettingScope::User,
+    });
+}
+
+/// The settings key of the recent-files list (a JSON array of local paths).
+const RECENT_KEY: &str = "files.recent";
+/// How many recent files are kept.
+const RECENT_MAX: usize = 20;
+
+/// The recent local files, newest first.
+pub fn recent_files(settings: &api::Settings) -> Vec<String> {
+    serde_json::from_str(&settings.get_str(RECENT_KEY, "[]")).unwrap_or_default()
+}
+
+/// Put `path` at the front of the recent list (deduplicated, bounded).
+fn record_recent(settings: &mut api::Settings, path: &str) {
+    let mut recent = recent_files(settings);
+    recent.retain(|entry| entry != path);
+    recent.insert(0, path.to_string());
+    recent.truncate(RECENT_MAX);
+    if let Ok(text) = serde_json::to_string(&recent) {
+        let _ = settings.set(RECENT_KEY, serde_json::Value::String(text));
+    }
+}
+
+/// Remember the folder of a picked local file as the next dialog's start.
+pub(crate) fn remember_folder(settings: &mut api::Settings, location: &api::Location) {
+    if location.provider != api::storage::LOCAL {
+        return;
+    }
+    let path = std::path::Path::new(&location.key);
+    let folder = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let _ = settings.set(
+        "files.last_folder",
+        serde_json::Value::String(folder.to_string_lossy().into_owned()),
+    );
 }
 
 fn all_extensions(ctx: &mut CommandCtx) -> Vec<String> {
@@ -318,6 +396,29 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
         .icon(crate::assets::icons::OPEN)
         .hotkey(Hotkey::new(KeyCode::O).ctrl(true)),
     );
+    registry.register_command(CommandDef::sync(
+        OPEN_RECENT,
+        "Open Recent",
+        |ctx: &mut CommandCtx, args: &CommandArgs| {
+            let Some(path) = args.get("path") else {
+                return CommandResult::failed("Missing argument: path");
+            };
+            open_document(ctx, api::Location::local(path));
+            CommandResult::done()
+        },
+    ));
+    registry.register_command(CommandDef::sync(
+        CLEAR_RECENT,
+        "Clear Recent Files",
+        |ctx: &mut CommandCtx, _args: &CommandArgs| {
+            let _ = ctx
+                .host()
+                .settings
+                .set(RECENT_KEY, serde_json::Value::String("[]".into()));
+            ctx.host().log.info("Recent files cleared");
+            CommandResult::done()
+        },
+    ));
 
     // Save
     registry.register_command(
@@ -344,6 +445,35 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
         .enabled_when(|snap| snap.active_document.is_some()),
     );
 
+    // Revert to Saved: drop unsaved changes and reopen the file.
+    registry.register_command(
+        CommandDef::sync(REVERT_DOCUMENT, "Revert to Saved", |ctx: &mut CommandCtx, _args: &CommandArgs| {
+            let Some(doc) = ctx.host().docs.active() else {
+                return CommandResult::failed("No active document");
+            };
+            let Some(location) = doc.location.clone() else {
+                return CommandResult::failed("The document has no file to revert to");
+            };
+            let doc_id = doc.id;
+            ctx.read_file(location.clone(), Box::new(move |app, bytes| {
+                match bytes.and_then(|bytes| {
+                    let stamp = api::FileStamp::from_bytes(&bytes, false);
+                    app.host().docs.revert_bytes(doc_id, &bytes)?;
+                    app.host().docs.set_file_stamp(doc_id, stamp);
+                    Ok(())
+                }) {
+                    Ok(()) => app
+                        .host()
+                        .log
+                        .info(format!("Reverted {location} to its saved contents")),
+                    Err(e) => app.host().log.error(e),
+                }
+            }));
+            CommandResult::done_with("Reading the saved file")
+        })
+        .enabled_when(|snap| snap.active_document.is_some()),
+    );
+
     // Import / export: move a copy to or from the user's device (the browser's file chooser
     // and downloads on the web)
     registry.register_command(CommandDef::sync(
@@ -363,6 +493,67 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
         })
         .enabled_when(|snap| snap.active_document.is_some()),
     );
+    registry.register_command(CommandDef::sync(
+        SAVE_CONFLICT_OVERWRITE,
+        "Overwrite the changed file",
+        |ctx: &mut CommandCtx, _args: &CommandArgs| {
+            let Some(conflict) = ctx.host().ws.file_conflict.take() else {
+                return CommandResult::failed("No save conflict is open");
+            };
+            ctx.host().ws.dialog = None;
+            let mut save = conflict.save;
+            let then = conflict.then;
+            // The user chose to replace the changed file: skip the guard.
+            save.expected_stamp = None;
+            ctx.write_save(save, conflict.bytes, Box::new(move |app, saved| match saved {
+                Ok(location) => {
+                    app.host().log.info(format!("Saved to {location}"));
+                    if let Some(then) = then {
+                        then(app);
+                    }
+                }
+                Err(e) => app.host().log.error(e),
+            }));
+            CommandResult::done()
+        },
+    ));
+    registry.register_command(CommandDef::sync(
+        SAVE_CONFLICT_COPY,
+        "Save a copy",
+        |ctx: &mut CommandCtx, _args: &CommandArgs| {
+            let Some(conflict) = ctx.host().ws.file_conflict.take() else {
+                return CommandResult::failed("No save conflict is open");
+            };
+            ctx.host().ws.dialog = None;
+            let doc_id = conflict.save.doc;
+            let then = conflict.then;
+            let _ = ctx
+                .host()
+                .docs
+                .finish_save(conflict.save, Err("cancelled".to_string()));
+            let then = move |app: &mut dyn api::AppServices| {
+                if let Some(then) = then {
+                    then(app);
+                }
+            };
+            request_save_as_dialog_then(ctx, doc_id, then);
+            CommandResult::done()
+        },
+    ));
+    registry.register_command(CommandDef::sync(
+        SAVE_CONFLICT_CANCEL,
+        "Cancel the save",
+        |ctx: &mut CommandCtx, _args: &CommandArgs| {
+            if let Some(conflict) = ctx.host().ws.file_conflict.take() {
+                let _ = ctx
+                    .host()
+                    .docs
+                    .finish_save(conflict.save, Err("cancelled".to_string()));
+            }
+            ctx.host().ws.dialog = None;
+            CommandResult::done()
+        },
+    ));
     crate::file_picker::register(registry);
 
     // Undo / redo
@@ -699,8 +890,40 @@ pub fn open_document(ctx: &mut CommandCtx, location: api::Location) {
 /// that file, or as an untied copy (`keep_file == false`: an import). A file
 /// of an unknown type is refused before it is read.
 fn read_document(ctx: &mut CommandCtx, location: api::Location, keep_file: bool) {
+    if keep_file {
+        if let Some(id) = ctx.host().docs.find_by_location(&location) {
+            ctx.host().docs.set_active(Some(id));
+            ctx.host()
+                .log
+                .info(format!("Activated {location} (already open)"));
+            if let Some(vt) = preferred_view_of(ctx, id) {
+                if let Err(e) = ctx.open_view(vt.as_str(), true) {
+                    ctx.host().log.warn(format!("Failed to open the view: {e}"));
+                }
+            }
+            return;
+        }
+    }
     if let Err(e) = ctx.host().docs.type_for(location.file_name()) {
         return ctx.host().log.error(e);
+    }
+    let lock_path = if keep_file && location.provider == api::storage::LOCAL {
+        let path = std::path::PathBuf::from(&location.key);
+        Some(std::fs::canonicalize(&path).unwrap_or(path))
+    } else {
+        None
+    };
+    let read_only = lock_path.as_deref().is_some_and(|path| {
+        matches!(
+            product_kit::design_lock::inspect(path),
+            product_kit::design_lock::LockStatus::Live(info)
+                if info.pid != std::process::id()
+        )
+    });
+    if read_only {
+        ctx.host().log.warn(format!(
+            "{location} is being edited by another app; opening read-only"
+        ));
     }
     ctx.read_file(location.clone(), Box::new(move |app, bytes| {
         let name = location.file_name().to_string();
@@ -708,7 +931,15 @@ fn read_document(ctx: &mut CommandCtx, location: api::Location, keep_file: bool)
             true => (Some(location.clone()), format!("Opened {location}")),
             false => (None, format!("Imported {name}")),
         };
-        add_document(&mut CommandCtx::new(app), &name, location, bytes, done);
+        add_document(
+            &mut CommandCtx::new(app),
+            &name,
+            location,
+            bytes,
+            done,
+            read_only,
+            lock_path,
+        );
     }));
 }
 
@@ -721,11 +952,18 @@ fn add_document(
     location: Option<api::Location>,
     bytes: Result<Vec<u8>, String>,
     done: String,
+    read_only: bool,
+    lock_path: Option<std::path::PathBuf>,
 ) {
+    let recent = location.clone();
     let opened = bytes.and_then(|bytes| {
         let type_id = ctx.host().docs.type_for(name)?;
         let title = api::storage::split_file_name(name).0;
-        ctx.host().docs.open_bytes(&type_id, title, location, &bytes)
+        let id = ctx.host().docs.open_bytes(&type_id, title, location, &bytes)?;
+        ctx.host()
+            .docs
+            .set_file_stamp(id, api::FileStamp::from_bytes(&bytes, read_only));
+        Ok(id)
     });
     let doc_id = match opened {
         Ok(id) => id,
@@ -734,7 +972,31 @@ fn add_document(
             return;
         }
     };
+    if read_only {
+        ctx.host().docs.set_read_only(doc_id, true);
+    } else if let Some(path) = lock_path {
+        match product_kit::design_lock::acquire(&path) {
+            Ok(_) => {}
+            Err(product_kit::design_lock::AcquireError::Held(info)) => {
+                ctx.host().docs.set_read_only(doc_id, true);
+                ctx.host().log.warn(format!(
+                    "{name} is being edited by another app (pid {}); opened read-only",
+                    info.pid
+                ));
+            }
+            Err(product_kit::design_lock::AcquireError::Io(e)) => {
+                ctx.host().log.warn(format!(
+                    "{name} could not be locked ({e}); editing without a lock"
+                ));
+            }
+        }
+    }
     ctx.host().docs.set_active(Some(doc_id));
+    if let Some(location) = &recent {
+        if location.provider == api::storage::LOCAL {
+            record_recent(&mut ctx.host().settings, &location.key);
+        }
+    }
     ctx.host().log.info(done);
     if let Some(from) = ctx.host().docs.get(doc_id).and_then(|doc| doc.upgraded_from) {
         ctx.host().log.info(format!("Upgraded {name} from file format {from}"));
@@ -769,18 +1031,36 @@ fn save_document_then(
         Err(e) => return CommandResult::failed(e),
     };
     let kept = save.keep_old_at.clone();
-    ctx.write_save(save, bytes, Box::new(move |app, saved| {
-        let host = app.host();
-        match saved {
-            Ok(location) => {
+    let expected = save.expected_stamp.clone();
+    ctx.write_save_checked(save, bytes, Box::new(move |app, outcome| {
+        match outcome {
+            Ok(api::SaveOutcome::Saved(location)) => {
+                let host = app.host();
                 let saved = if save_as { "Saved as" } else { "Saved to" };
                 host.log.info(format!("{saved} {location}"));
+                if location.provider == api::storage::LOCAL {
+                    record_recent(&mut host.settings, &location.key);
+                }
                 if let Some(kept) = kept {
                     host.log.info(format!("The file's older format is kept as {kept}"));
                 }
                 then(app);
             }
-            Err(e) => host.log.error(e),
+            Ok(api::SaveOutcome::Conflict {
+                save,
+                bytes,
+                current,
+            }) => {
+                app.host().ws.dialog = Some(api::PlatformDialog::FileChanged);
+                app.host().ws.file_conflict = Some(api::FileConflict {
+                    save,
+                    bytes,
+                    current,
+                    expected,
+                    then: Some(Box::new(then)),
+                });
+            }
+            Err(e) => app.host().log.error(e),
         }
     }));
     CommandResult::done()
@@ -888,7 +1168,7 @@ fn request_import(ctx: &mut CommandCtx) {
             match picked {
                 Ok((name, bytes)) => {
                     let done = format!("Imported {name}");
-                    add_document(&mut ctx, &name, None, Ok(bytes), done);
+                    add_document(&mut ctx, &name, None, Ok(bytes), done, false, None);
                 }
                 Err(e) => ctx.host().log.info(e),
             }

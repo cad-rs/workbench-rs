@@ -47,6 +47,9 @@ impl wb::Workbench for PerfWb {
             format: None,
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         });
     }

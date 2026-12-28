@@ -64,7 +64,7 @@ pub use command_panel::{
 pub use dispatch::{clear_dispatcher, dispatch, publish_dispatcher};
 pub use documents::{
     Document, DocumentContent, DocumentFormat, DocumentService, DocumentTypeDef, FormatUpgrade,
-    PendingSave, UndoHooks,
+    PendingSave, SaveOutcome, UndoHooks,
 };
 pub use geo::{Color, Point, Rect, Size};
 pub use i18n::Localizer;
@@ -87,7 +87,7 @@ pub use state::StateStore;
 // paths keep working.
 pub use product_kit::{picker, storage};
 pub use picker::FilePicker;
-pub use storage::{Entry, Location, Storage, StorageFuture, StorageProvider};
+pub use storage::{Entry, FileStamp, Location, Storage, StorageFuture, StorageProvider};
 pub use tasks::{
     task_channel, DocCommit, ProgressHandle, TaskCtx, TaskEvent, TaskEventRx, TaskFailure,
     TaskInfo, TaskJob, TaskKind, TaskManager, TaskOutcome, TaskSession, TaskSpec, TaskStatus,
@@ -97,7 +97,7 @@ pub use workbench::{boxed, Workbench};
 #[cfg(feature = "account")]
 pub use workspace::AccountPhase;
 pub use workspace::{
-    DockArea, ItemSize, LayoutFile, PanelDef, PanelSlot, PlatformDialog,
+    DockArea, FileConflict, ItemSize, LayoutFile, PanelDef, PanelSlot, PlatformDialog,
     RibbonItemKind, RibbonTab,
     SavedPanel, SavedTab, TabSlot, TextEdit, ToolbarGroup, ToolbarItem, ViewDef, ViewFactory,
     WorkspaceState, LAYOUT_VERSION,

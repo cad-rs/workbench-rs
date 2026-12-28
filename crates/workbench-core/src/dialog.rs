@@ -9,12 +9,20 @@
 use std::path::PathBuf;
 
 /// Show an open dialog, or a save dialog suggesting `default_name`, filtered
-/// by `extensions` (empty: no filter). Resolves to the picked path, or None.
-pub(crate) async fn pick(extensions: Vec<String>, default_name: Option<String>) -> Option<PathBuf> {
+/// by `extensions` (empty: no filter), starting in `initial_dir` when it is
+/// set. Resolves to the picked path, or None.
+pub(crate) async fn pick(
+    extensions: Vec<String>,
+    default_name: Option<String>,
+    initial_dir: Option<PathBuf>,
+) -> Option<PathBuf> {
     blocking::unblock(move || {
         let mut dialog = rfd::FileDialog::new();
         if !extensions.is_empty() {
             dialog = dialog.add_filter("Supported files", &extensions);
+        }
+        if let Some(dir) = initial_dir {
+            dialog = dialog.set_directory(dir);
         }
         match default_name {
             Some(name) => dialog.set_title("Save Document").set_file_name(name).save_file(),

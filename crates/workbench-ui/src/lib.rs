@@ -34,6 +34,9 @@ pub(crate) mod dialog;
 /// In-app file picker overlay (open/save for browser storage, cloud stores).
 mod file_picker;
 
+/// The save conflict overlay (the file changed on disk).
+mod file_changed;
+
 /// Settings dialog.
 mod settings;
 

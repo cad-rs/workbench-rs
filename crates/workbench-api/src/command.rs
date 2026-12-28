@@ -3,7 +3,7 @@
 
 use std::pin::Pin;
 
-use crate::documents::PendingSave;
+use crate::documents::{PendingSave, SaveOutcome};
 use crate::ids::{CommandId, DocumentId};
 use crate::services::{AppServices, FileThen, IoTask, UiThen};
 use crate::storage::{Entry, Location, StorageFuture};
@@ -470,15 +470,93 @@ impl<'a> CommandCtx<'a> {
     /// keeping the file they replace if the save asks for that, and finish
     /// the save; `then` gets where the document now lives, like
     /// [`Self::read_file`].
+    ///
+    /// The file is inspected first: if it changed on disk since the document
+    /// last read or wrote it, nothing is written and `then` gets
+    /// [`SaveOutcome::Conflict`] with the save and its bytes, so the caller
+    /// can ask whether to overwrite, save a copy, or cancel.
+    pub fn write_save_checked(
+        &mut self,
+        save: PendingSave,
+        bytes: Vec<u8>,
+        then: FileThen<SaveOutcome>,
+    ) {
+        let storage = self.host().storage.clone();
+        let location = save.location.clone();
+        let expected = save.expected_stamp.clone();
+        let keep_old_at = save.keep_old_at.clone();
+        self.spawn_io(Box::pin(async move {
+            let current = match storage.inspect(&location).await {
+                Ok(current) => current,
+                Err(e) => {
+                    return Box::new(move |app: &mut dyn AppServices| {
+                        then(app, Err(e))
+                    }) as UiThen;
+                }
+            };
+            if let Some(current) = &current {
+                if current.read_only {
+                    let message = format!(
+                        "The file {location} is read-only; use Save As to keep your changes"
+                    );
+                    return Box::new(move |app: &mut dyn AppServices| {
+                        then(app, Err(message))
+                    }) as UiThen;
+                }
+            }
+            let changed = match (expected.as_ref(), current.as_ref()) {
+                (Some(expected), Some(current)) => {
+                    if expected.sha256.is_some() && current.sha256.is_none() {
+                        match storage.digest(&location).await {
+                            Ok(digest) => expected.sha256 != Some(digest),
+                            // A provider that can stat but not hash: fall
+                            // back to the size, never fail a save just
+                            // because the conflict check is weaker.
+                            Err(_) => expected.len != current.len,
+                        }
+                    } else {
+                        expected.changed_since(current)
+                    }
+                }
+                _ => false,
+            };
+            if changed {
+                let current = current.expect("checked above");
+                return Box::new(move |app: &mut dyn AppServices| {
+                    then(
+                        app,
+                        Ok(SaveOutcome::Conflict {
+                            save,
+                            bytes,
+                            current,
+                        }),
+                    )
+                }) as UiThen;
+            }
+            let write = match keep_old_at {
+                Some(keep_at) => storage.write_keeping_old(&location, &keep_at, bytes),
+                None => storage.write(&location, bytes),
+            };
+            let result = write.await;
+            Box::new(move |app: &mut dyn AppServices| {
+                let saved = app.host().docs.finish_save(save, result);
+                then(app, saved.map(SaveOutcome::Saved))
+            }) as UiThen
+        }));
+    }
+
+    /// [`Self::write_save_checked`] with the older contract: a conflict is an
+    /// error (the caller should use the checked form to offer choices).
     pub fn write_save(&mut self, save: PendingSave, bytes: Vec<u8>, then: FileThen<Location>) {
-        let storage = &self.host().storage;
-        let write = match &save.keep_old_at {
-            Some(keep_at) => storage.write_keeping_old(&save.location, keep_at, bytes),
-            None => storage.write(&save.location, bytes),
-        };
-        self.then_on_ui(write, Box::new(move |app, written| {
-            let saved = app.host().docs.finish_save(save, written);
-            then(app, saved);
+        self.write_save_checked(save, bytes, Box::new(move |app, outcome| {
+            let result = match outcome {
+                Ok(SaveOutcome::Saved(location)) => Ok(location),
+                Ok(SaveOutcome::Conflict { .. }) => Err(
+                    "The file changed on disk since it was opened; use Save As".to_string(),
+                ),
+                Err(e) => Err(e),
+            };
+            then(app, result);
         }));
     }
     /// List the folder at `location`; like [`Self::read_file`].

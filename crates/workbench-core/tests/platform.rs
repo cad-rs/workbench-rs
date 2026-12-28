@@ -43,6 +43,9 @@ impl wb::Workbench for TestWb {
             format: None,
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         });
         reg.work_modes = vec!["A".into(), "B".into()];
@@ -105,6 +108,9 @@ impl wb::Workbench for SecondDocWb {
             format: None,
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         });
     }
@@ -270,6 +276,9 @@ fn document_edit_undo_redo_and_revision() {
             format: None,
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         })
         .unwrap();
@@ -361,6 +370,9 @@ fn document_delegated_undo() {
                 can_undo: |c| !delegated_doc(c).undo_stack.is_empty(),
                 can_redo: |c| !delegated_doc(c).redo_stack.is_empty(),
             }),
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         })
         .unwrap();
@@ -405,6 +417,9 @@ fn document_background_commit_revision_check() {
             format: None,
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         })
         .unwrap();
@@ -968,6 +983,9 @@ fn phase2_document_revision_query() {
             format: None,
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         })
         .unwrap();
@@ -1192,6 +1210,19 @@ impl wb::StorageProvider for MemoryStorage {
         self.files.lock().unwrap().insert(key.to_string(), bytes);
         Box::pin(std::future::ready(Ok(())))
     }
+    fn inspect(&self, key: &str) -> wb::StorageFuture<Option<wb::FileStamp>> {
+        let file = self.files.lock().unwrap().get(key).cloned();
+        Box::pin(std::future::ready(Ok(
+            file.map(|bytes| wb::FileStamp::from_bytes(&bytes, false)),
+        )))
+    }
+    fn digest(&self, key: &str) -> wb::StorageFuture<[u8; 32]> {
+        let file = self.files.lock().unwrap().get(key).cloned();
+        Box::pin(std::future::ready(
+            file.map(|bytes| wb::storage::sha256(&bytes))
+                .ok_or_else(|| "No such file".to_string()),
+        ))
+    }
     fn list(&self, dir: &str) -> wb::StorageFuture<Vec<wb::Entry>> {
         let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
         let dirs = self.dirs.lock().unwrap();
@@ -1241,8 +1272,266 @@ fn storage_save_through_provider_and_reopen() {
     workbench_core::platform_cmds::open_document(&mut ctx, location.clone());
     settle(&mut app);
     let opened = app.host.docs.active().expect("the opened document becomes active");
-    assert_ne!(opened.id, doc);
+    // Opening a file that is already open focuses the existing document
+    // instead of adding a second tab that would save over the first.
+    assert_eq!(opened.id, doc);
     assert_eq!(opened.location.as_ref(), Some(&location));
+}
+
+#[test]
+fn a_save_refuses_a_file_changed_outside_the_document() {
+    let memory = Arc::new(MemoryStorage::default());
+    let mut app = builder()
+        .with_storage("mem", memory.clone())
+        .build()
+        .expect("assembly failed");
+    let doc = app
+        .host
+        .docs
+        .create(&wb::DocumentTypeId::new("test.shapes"), "Untitled")
+        .unwrap();
+    app.host
+        .docs
+        .commit(doc, "edit", true, Box::new(TestDoc))
+        .unwrap();
+    let location = wb::Location::new("mem", "projects/part.shapes");
+    workbench_core::platform_cmds::save_document(
+        &mut wb::CommandCtx::new(&mut app),
+        doc,
+        Some(location.clone()),
+    );
+    settle(&mut app);
+
+    // Another program replaces the file while the document is open.
+    memory
+        .files
+        .lock()
+        .unwrap()
+        .insert("projects/part.shapes".into(), b"other".to_vec());
+    app.host
+        .docs
+        .commit(doc, "edit again", true, Box::new(TestDoc))
+        .unwrap();
+    workbench_core::platform_cmds::save_document(
+        &mut wb::CommandCtx::new(&mut app),
+        doc,
+        None,
+    );
+    settle(&mut app);
+    assert_eq!(app.host.ws.dialog, Some(wb::PlatformDialog::FileChanged));
+    assert!(app.host.ws.file_conflict.is_some());
+    assert_eq!(
+        memory.files.lock().unwrap()["projects/part.shapes"],
+        b"other",
+        "nothing was written"
+    );
+
+    // Cancel writes nothing and leaves the document ready for another save.
+    app.execute_command("app.save_conflict.cancel", &Default::default());
+    assert!(app.host.ws.file_conflict.is_none());
+    assert!(!app.host.docs.is_saving(doc));
+
+    // Overwrite replaces the outside content.
+    app.host
+        .docs
+        .commit(doc, "edit once more", true, Box::new(TestDoc))
+        .unwrap();
+    workbench_core::platform_cmds::save_document(
+        &mut wb::CommandCtx::new(&mut app),
+        doc,
+        None,
+    );
+    settle(&mut app);
+    assert!(app.host.ws.file_conflict.is_some());
+    app.execute_command("app.save_conflict.overwrite", &Default::default());
+    settle(&mut app);
+    assert_ne!(
+        memory.files.lock().unwrap()["projects/part.shapes"],
+        b"other",
+        "the overwrite replaced the outside content"
+    );
+}
+
+#[test]
+fn revert_drops_unsaved_changes_and_cleans_the_document() {
+    let memory = Arc::new(MemoryStorage::default());
+    let mut app = builder()
+        .with_storage("mem", memory.clone())
+        .build()
+        .expect("assembly failed");
+    let doc = app
+        .host
+        .docs
+        .create(&wb::DocumentTypeId::new("test.shapes"), "Untitled")
+        .unwrap();
+    app.host
+        .docs
+        .commit(doc, "edit", true, Box::new(TestDoc))
+        .unwrap();
+    let location = wb::Location::new("mem", "projects/part.shapes");
+    workbench_core::platform_cmds::save_document(
+        &mut wb::CommandCtx::new(&mut app),
+        doc,
+        Some(location),
+    );
+    settle(&mut app);
+    app.host
+        .docs
+        .commit(doc, "unsaved edit", true, Box::new(TestDoc))
+        .unwrap();
+    app.host.docs.set_active(Some(doc));
+    assert!(app.host.docs.get(doc).unwrap().dirty);
+
+    app.execute_command("app.revert_document", &Default::default());
+    settle(&mut app);
+    assert!(!app.host.docs.get(doc).unwrap().dirty);
+}
+
+#[test]
+fn autosave_keeps_same_titled_documents_apart() {
+    let dir = std::env::temp_dir().join(format!(
+        "workbench-rs-autosave-same-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = workbench_core::WorkbenchAppBuilder::new("test.product", "Test Product")
+        .with_workbench(TestWb)
+        .with_layout_path(dir.join("layout.json"))
+        .build()
+        .expect("assembly failed");
+    for key in app.state().keys("autosave/") {
+        app.state().remove(&key);
+    }
+    let a = app
+        .host
+        .docs
+        .create(&wb::DocumentTypeId::new("test.shapes"), "Same")
+        .unwrap();
+    let b = app
+        .host
+        .docs
+        .create(&wb::DocumentTypeId::new("test.shapes"), "Same")
+        .unwrap();
+    app.host
+        .docs
+        .commit(a, "edit", true, Box::new(TestDoc))
+        .unwrap();
+    app.host
+        .docs
+        .commit(b, "edit", true, Box::new(TestDoc))
+        .unwrap();
+    assert_eq!(app.autosave_now().unwrap(), 2);
+    let content: Vec<String> = app
+        .state()
+        .keys("autosave/")
+        .into_iter()
+        .filter(|key| !key.ends_with(".json"))
+        .collect();
+    assert_eq!(content.len(), 2, "one autosave per document: {content:?}");
+    for key in app.state().keys("autosave/") {
+        app.state().remove(&key);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn opening_a_locked_design_is_read_only() {
+    let dir = std::env::temp_dir().join(format!(
+        "workbench-rs-locked-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("part.shapes");
+    std::fs::write(&file, b"x").unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let info = product_kit::design_lock::LockInfo {
+        pid: 999_999,
+        opened_at: now,
+        refreshed_at: now,
+        computer: "other".into(),
+        user: "other".into(),
+        app_version: "0".into(),
+    };
+    let lock = product_kit::design_lock::lock_path(&file);
+    std::fs::write(&lock, serde_json::to_vec(&info).unwrap()).unwrap();
+
+    let mut app = builder().build().expect("assembly failed");
+    workbench_core::platform_cmds::open_document(
+        &mut wb::CommandCtx::new(&mut app),
+        wb::Location::local(&file),
+    );
+    settle(&mut app);
+    let doc = app
+        .host
+        .docs
+        .docs()
+        .find(|doc| {
+            doc.location
+                .as_ref()
+                .is_some_and(|location| location.same_file(&wb::Location::local(&file)))
+        })
+        .expect("the locked design opened");
+    assert!(doc.read_only);
+    assert!(
+        app.host
+            .docs
+            .edit::<TestDoc>(doc.id, "edit", true, |_| {})
+            .is_err(),
+        "a read-only document refuses edits"
+    );
+    // The other app's lock is untouched.
+    assert!(std::fs::read(&lock).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn recent_files_record_open_and_clear() {
+    let dir = std::env::temp_dir().join(format!(
+        "workbench-rs-recent-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = dir.join("first.shapes");
+    let second = dir.join("second.shapes");
+    std::fs::write(&first, b"").unwrap();
+    std::fs::write(&second, b"").unwrap();
+
+    let mut app = builder().build().expect("assembly failed");
+    app.execute_command("app.recent.clear", &Default::default());
+    workbench_core::platform_cmds::open_document(
+        &mut wb::CommandCtx::new(&mut app),
+        wb::Location::local(&first),
+    );
+    settle(&mut app);
+    let recent = workbench_core::platform_cmds::recent_files(&app.host.settings);
+    assert!(
+        recent.iter().any(|path| path == &first.to_string_lossy().into_owned()),
+        "the opened file is recent: {recent:?}"
+    );
+
+    app.execute_command(
+        "app.open_recent",
+        &wb::CommandArgs::new().with("path", second.to_string_lossy().into_owned()),
+    );
+    settle(&mut app);
+    assert!(
+        app.host
+            .docs
+            .docs()
+            .any(|doc| doc.location.as_ref().is_some_and(|location| {
+                location.same_file(&wb::Location::local(&second))
+            })),
+        "the recent command opens the path"
+    );
+
+    app.execute_command("app.recent.clear", &Default::default());
+    assert!(workbench_core::platform_cmds::recent_files(&app.host.settings).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1333,6 +1622,9 @@ impl wb::Workbench for VersionedWb {
             }),
             open_view: None,
             undo_hooks: None,
+            prepare_save: None,
+            on_saved: None,
+            on_open: None,
             source: None,
         });
     }

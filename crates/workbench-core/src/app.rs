@@ -65,14 +65,16 @@ const AUTOSAVE: bool = cfg!(not(target_arch = "wasm32"));
 pub(crate) const AUTOSAVE_DIR: &str = "autosave/";
 
 /// The state-store key of a document's autosave without its extension
-/// (`autosave/<title>_`): the content is `<stem>.<ext>`, its metadata
-/// `<stem>.json`. The title is cut down to characters safe in a file name.
-pub(crate) fn autosave_stem(title: &str) -> String {
+/// (`autosave/<id>_<title>_`): the content is `<stem>.<ext>`, its metadata
+/// `<stem>.json`. The runtime document id keeps two same-titled documents
+/// from overwriting each other's autosave; the title is cut down to
+/// characters safe in a file name.
+pub(crate) fn autosave_stem(id: api::DocumentId, title: &str) -> String {
     let safe: String = title
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    format!("{AUTOSAVE_DIR}{safe}_")
+    format!("{AUTOSAVE_DIR}{}_{safe}_", id.0)
 }
 /// The newest crash report already announced at a launch.
 const CRASH_REPORTS_SEEN: &str = "crash_reports_seen";
@@ -104,6 +106,8 @@ pub struct AppRuntime {
     autosaved: HashMap<api::DocumentId, (u64, String)>,
     /// Seconds accumulated since the last autosave.
     autosave_accum: f32,
+    /// Seconds accumulated since the last design-lock refresh.
+    lock_refresh_accum: f32,
     dispatch_depth: u32,
     /// The shared async executor (phase 2: what Async commands run on).
     executor: AsyncExecutor,
@@ -340,6 +344,23 @@ impl AppRuntime {
 
     // ---- Frame driving ----
 
+    /// Where an OS file dialog starts: the designs folder for a save, the
+    /// folder used last for an open, falling back to the last folder.
+    fn dialog_initial_dir(&self, save: bool) -> Option<std::path::PathBuf> {
+        let key = if save {
+            "files.designs_folder"
+        } else {
+            "files.last_folder"
+        };
+        let value = self.host.settings.get_str(key, "");
+        let value = if value.is_empty() {
+            self.host.settings.get_str("files.last_folder", "")
+        } else {
+            value
+        };
+        (!value.is_empty()).then(|| std::path::PathBuf::from(value))
+    }
+
     /// Ask the user for a file (see [`api::AppServices::request_file_dialog`]):
     /// the in-app picker over the storage it browses (`ws.file_picker`, drawn
     /// by the frontend), else the OS's dialog for the local file system, run
@@ -363,8 +384,12 @@ impl AppRuntime {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.host.storage.contains(api::storage::LOCAL) {
-            let os_dialog =
-                crate::dialog::pick(request.extensions.clone(), request.default_name.clone());
+            let initial_dir = self.dialog_initial_dir(request.default_name.is_some());
+            let os_dialog = crate::dialog::pick(
+                request.extensions.clone(),
+                request.default_name.clone(),
+                initial_dir,
+            );
             self.dialog_in_flight = Some(request);
             self.spawn_io(Box::pin(async move {
                 let picked = os_dialog.await.map(api::Location::local);
@@ -481,6 +506,12 @@ impl AppRuntime {
                 }
             }
         }
+        // Keep the advisory locks of open designs fresh.
+        self.lock_refresh_accum += dt_secs.max(0.0);
+        if self.lock_refresh_accum >= product_kit::design_lock::REFRESH_SECS as f32 {
+            self.lock_refresh_accum = 0.0;
+            product_kit::design_lock::refresh_all();
+        }
         // The active document follows the active tab's binding
         if let Some(tab) = self.host.ws.active_tab() {
             if tab.document.is_some() {
@@ -570,7 +601,7 @@ impl AppRuntime {
                 continue;
             }
             let bytes = self.host.docs.encode(id)?;
-            let stem = autosave_stem(&title);
+            let stem = autosave_stem(id, &title);
             self.state.write(&format!("{stem}.{ext}"), &bytes)?;
             // Metadata sidecar: the original title for recovery (and the real type, for
             // diagnostics)
@@ -1350,7 +1381,9 @@ impl api::AppServices for AppRuntime {
         let Some(request) = self.dialog_in_flight.take() else {
             return;
         };
-        if picked.is_none() {
+        if let Some(location) = &picked {
+            crate::platform_cmds::remember_folder(&mut self.host.settings, location);
+        } else {
             self.host.log.info("Cancelled");
         }
         (request.action)(self, picked);
@@ -1437,6 +1470,7 @@ impl Drop for AppRuntime {
         if AUTOSAVE {
             let _ = self.state.write(CLEAN_EXIT, b"ok");
         }
+        product_kit::design_lock::release_all();
         let _ = self.host.settings.save();
     }
 }
@@ -2030,6 +2064,7 @@ impl WorkbenchAppBuilder {
             layout_key,
             saved_layout: None,
             autosave_accum: 0.0,
+            lock_refresh_accum: 0.0,
             dispatch_depth: 0,
             executor,
             shutdown,

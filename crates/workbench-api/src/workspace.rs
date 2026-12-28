@@ -43,6 +43,24 @@ pub enum PlatformDialog {
     Shortcuts,
     /// Asks what to do with the unsaved documents as the window closes.
     UnsavedChanges,
+    /// A save was refused because the file changed on disk.
+    FileChanged,
+}
+
+/// A save refused because the file on disk changed since the document last
+/// read or wrote it. The dialog offers Overwrite, Save a Copy and Cancel.
+pub struct FileConflict {
+    /// The refused save (still marked in flight until the choice is made).
+    pub save: crate::documents::PendingSave,
+    /// The bytes that were about to be written.
+    pub bytes: Vec<u8>,
+    /// The file's current stamp.
+    pub current: crate::storage::FileStamp,
+    /// The stamp the document expected, when it had one.
+    pub expected: Option<crate::storage::FileStamp>,
+    /// What the caller wanted to do after the save (a close flow's next
+    /// document, for one). Run after Overwrite or Save a Copy succeeds.
+    pub then: Option<Box<dyn FnOnce(&mut dyn crate::services::AppServices) + Send>>,
 }
 
 /// Ribbon item kind (ribbon-bar.md §2.4). Defaults (`Default` and serde) to
@@ -594,6 +612,9 @@ pub struct WorkspaceState {
     /// The open in-app file picker (open/save for storage without an OS
     /// dialog); the frontend renders it while Some.
     pub file_picker: Option<crate::picker::FilePicker>,
+    /// A save refused because the file changed on disk; the frontend renders
+    /// the choice while Some.
+    pub file_conflict: Option<FileConflict>,
     /// Login/session state (Phase 3 account integration); the status bar
     /// account entry renders from this.
     #[cfg(feature = "account")]
@@ -636,6 +657,7 @@ impl WorkspaceState {
             command_panel: None,
             command_flyout_open: false,
             file_picker: None,
+            file_conflict: None,
             #[cfg(feature = "account")]
             account: AccountPhase::default(),
             panels: Vec::new(),
@@ -754,6 +776,7 @@ impl WorkspaceState {
             || self.text_edit.is_some()
             || self.command_panel.is_some()
             || self.file_picker.is_some()
+            || self.file_conflict.is_some()
     }
 
     /// Every group of every ribbon tab.
