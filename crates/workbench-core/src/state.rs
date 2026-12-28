@@ -95,70 +95,34 @@ mod desktop {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use base64::Engine as _;
     use workbench_api as api;
 
-    /// Prefix marking a base64-encoded binary value in localStorage. Plain
-    /// UTF-8 values (settings, layout, metadata) stay readable as before.
-    const B64_PREFIX: &str = "b64:";
-
     /// Keys live in the page's localStorage under `prefix` (the product id),
-    /// so products served from one origin don't collide. Text values are
-    /// stored verbatim; binary values (autosaved `.cadx` containers) are
-    /// base64-encoded behind [`B64_PREFIX`].
+    /// so products served from one origin don't collide. The binary-safe
+    /// base64 fallback lives in `product_kit::local_storage`.
     pub(super) struct LocalStorage {
         pub(super) prefix: String,
     }
 
-    fn storage() -> Option<web_sys::Storage> {
-        web_sys::window()?.local_storage().ok()?
-    }
-
     impl api::StateStore for LocalStorage {
         fn read(&self, key: &str) -> Option<Vec<u8>> {
-            let item = storage()?.get_item(&format!("{}{key}", self.prefix)).ok()??;
-            if let Some(encoded) = item.strip_prefix(B64_PREFIX) {
-                return base64::engine::general_purpose::STANDARD
-                    .decode(encoded)
-                    .ok();
-            }
-            Some(item.into_bytes())
+            product_kit::local_storage::read(&self.prefix, key)
         }
 
         fn write(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
-            let text = match std::str::from_utf8(bytes) {
-                Ok(text) => text.to_string(),
-                Err(_) => format!(
-                    "{B64_PREFIX}{}",
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                ),
-            };
-            let storage = storage()
-                .ok_or_else(|| format!("Failed to write {key}: browser storage is unavailable"))?;
-            storage
-                .set_item(&format!("{}{key}", self.prefix), &text)
-                .map_err(|e| format!("Failed to write {key}: {e:?}"))
+            product_kit::local_storage::write(&self.prefix, key, bytes)
         }
 
         fn remove(&self, key: &str) {
-            if let Some(storage) = storage() {
-                let _ = storage.remove_item(&format!("{}{key}", self.prefix));
-            }
+            product_kit::local_storage::remove(&self.prefix, key);
         }
 
         fn keys(&self, prefix: &str) -> Vec<String> {
-            let Some(storage) = storage() else {
-                return Vec::new();
-            };
-            let count = storage.length().unwrap_or(0);
-            let mut keys: Vec<String> = (0..count)
-                .filter_map(|i| storage.key(i).ok().flatten())
-                .filter_map(|key| key.strip_prefix(&self.prefix).map(str::to_string))
+            product_kit::local_storage::keys(&self.prefix, prefix)
+                .into_iter()
                 // In the listed directory: no `/` after the prefix.
                 .filter(|key| key.strip_prefix(prefix).is_some_and(|rest| !rest.contains('/')))
-                .collect();
-            keys.sort();
-            keys
+                .collect()
         }
     }
 }

@@ -593,18 +593,14 @@ impl AppRuntime {
         key: &str,
         bytes: &[u8],
     ) -> Result<(), String> {
-        use product_kit::storage::StorageProvider as _;
-        let key = key.to_string();
-        let bytes = bytes.to_vec();
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = product_kit::opfs::Opfs.write(&key, bytes).await;
-        });
+        product_kit::opfs::write_background(key, bytes.to_vec());
         Ok(())
     }
 
     /// Serialize every dirty document into the autosave area now (`autosave/<title>_.<ext>`).
     /// Leaves the documents' dirty/location state alone — the user's save flow is unaffected.
-    pub fn autosave_now(&mut self) -> Result<usize, String> {        if !AUTOSAVE {
+    pub fn autosave_now(&mut self) -> Result<usize, String> {
+        if !AUTOSAVE {
             return Err("Autosave is disabled".to_string());
         }
         let docs = &self.host.docs;
