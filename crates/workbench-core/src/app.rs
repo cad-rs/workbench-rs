@@ -57,10 +57,10 @@ fn runnable_items<'a>(items: &'a [api::ToolbarItem], out: &mut Vec<&'a api::Tool
     }
 }
 
-/// Autosave and crash recovery run on the desktop only: a web page has no
-/// clean exit to tell a crash from a closed tab, and its state store
-/// (localStorage) holds little, and only text.
-const AUTOSAVE: bool = cfg!(not(target_arch = "wasm32"));
+/// Autosave and crash recovery. On the web the state store is localStorage
+/// with base64-encoded binary values, so autosave works there too; the
+/// clean-exit marker is best-effort because a closed tab may not run Drop.
+const AUTOSAVE: bool = true;
 /// Where autosaves live in the state store.
 pub(crate) const AUTOSAVE_DIR: &str = "autosave/";
 
@@ -575,11 +575,37 @@ impl AppRuntime {
     // `<title>_.<ext>` and the metadata `<title>_.json`; a clean exit writes
     // `autosave/session.clean`.
 
+    /// Write one autosave entry. Desktop uses the state store (a directory);
+    /// the web uses OPFS directly because its `StateStore` is localStorage
+    /// (text-only) and the autosave payload is a binary container.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_autosave(
+        state: &dyn api::StateStore,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        state.write(key, bytes)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn write_autosave(
+        _state: &dyn api::StateStore,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        use product_kit::storage::StorageProvider as _;
+        let key = key.to_string();
+        let bytes = bytes.to_vec();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = product_kit::opfs::Opfs.write(&key, bytes).await;
+        });
+        Ok(())
+    }
+
     /// Serialize every dirty document into the autosave area now (`autosave/<title>_.<ext>`).
     /// Leaves the documents' dirty/location state alone — the user's save flow is unaffected.
-    pub fn autosave_now(&mut self) -> Result<usize, String> {
-        if !AUTOSAVE {
-            return Err("Autosave is not supported on the web yet".to_string());
+    pub fn autosave_now(&mut self) -> Result<usize, String> {        if !AUTOSAVE {
+            return Err("Autosave is disabled".to_string());
         }
         let docs = &self.host.docs;
         let dirty: Vec<_> = docs
@@ -602,11 +628,15 @@ impl AppRuntime {
             }
             let bytes = self.host.docs.encode(id)?;
             let stem = autosave_stem(id, &title);
-            self.state.write(&format!("{stem}.{ext}"), &bytes)?;
+            Self::write_autosave(self.state.as_ref(), &format!("{stem}.{ext}"), &bytes)?;
             // Metadata sidecar: the original title for recovery (and the real type, for
             // diagnostics)
             let meta = serde_json::json!({ "doc_id": id.0, "type_id": type_id.0, "title": title });
-            let _ = self.state.write(&format!("{stem}.json"), meta.to_string().as_bytes());
+            let _ = Self::write_autosave(
+                self.state.as_ref(),
+                &format!("{stem}.json"),
+                meta.to_string().as_bytes(),
+            );
             self.autosaved.insert(id, (revision, title));
         }
         self.host.stats.autosaves += 1;
