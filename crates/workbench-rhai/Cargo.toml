@@ -15,4 +15,4 @@ workbench-core = { workspace = true }
 # The shared plugin host (manifest, Rhai engines, loading pipeline), consumed
 # through product-kit like the rest of the shared infrastructure. This crate is
 # the workbench adapter that commits into the Registry.
-plugin-host = { path = "../../product-kit/crates/plugin-host" }
+plugin-host = { git = "https://github.com/cad-rs/product-kit.git", rev = "4611ba4f3f550e6508c10fabb059f5ab96e1d82a" }

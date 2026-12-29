@@ -14,4 +14,4 @@ wgpu = { workspace = true }
 bytemuck = { workspace = true }
 pollster = { workspace = true }
 # The offscreen readback target, shared with the GPU view slot (product-kit).
-gpu-readback = { path = "../../product-kit/crates/gpu-readback" }
+gpu-readback = { git = "https://github.com/cad-rs/product-kit.git", rev = "4611ba4f3f550e6508c10fabb059f5ab96e1d82a" }
