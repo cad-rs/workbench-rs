@@ -15,4 +15,4 @@ workbench-core = { workspace = true }
 # The shared plugin host (manifest, Rhai engines, loading pipeline), consumed
 # through product-kit like the rest of the shared infrastructure. This crate is
 # the workbench adapter that commits into the Registry.
-plugin-host = { path = "../../../../product-kit/crates/plugin-host" }
+plugin-host = { path = "../../product-kit/crates/plugin-host" }
