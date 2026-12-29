@@ -36,7 +36,7 @@ image = { workspace = true }
 # GPU viewport (native view extension; the gpu_view module; the host Element uses the render core).
 # The presentation slot itself (device, per-platform presenters, input routing) is the shared
 # gpui-gpu-view crate, consumed through product-kit like the rest of the shared infrastructure.
-gpui-gpu-view = { path = "../../product-kit/crates/gpui-gpu-view" }
+gpui-gpu-view = { git = "https://github.com/cad-rs/product-kit.git", rev = "4611ba4f3f550e6508c10fabb059f5ab96e1d82a" }
 workbench-render = { workspace = true }
 wgpu = { workspace = true }
 glam = { workspace = true }
