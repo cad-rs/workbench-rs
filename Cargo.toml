@@ -12,7 +12,7 @@ members = [
     "products/product-demo",
     "products/product-web",
 ]
-exclude = [".vendor"]
+exclude = [".vendor", "product-kit"]
 
 [workspace.package]
 version = "0.1.0"

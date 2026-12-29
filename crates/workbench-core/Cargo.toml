@@ -17,7 +17,7 @@ account = ["workbench-api/account"]
 log = { workspace = true }
 workbench-api = { workspace = true }
 # Shared product infrastructure (atomic whole-file writes, storage/picker).
-product-kit = { path = "../../../../product-kit" }
+product-kit = { path = "../../product-kit" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
