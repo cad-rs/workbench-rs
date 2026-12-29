@@ -167,6 +167,7 @@ fn build_background_command(
             title,
             cancellable: true,
             input: Box::new(()),
+            wasm: api::WasmTaskPolicy::Unsupported,
             job: Box::new(move |task: &mut api::TaskCtx| {
                 let sink = ScriptProgress(task.progress_handle());
                 match ph::run_background_callback(&program, &callback, Arc::new(sink)) {

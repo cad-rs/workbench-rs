@@ -6,8 +6,9 @@
 //! commit through a [`DocCommit`] (with a document revision check).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+
+use product_kit::compute::{task_execution, CancelFlag, TaskExecution, WasmTaskPolicy};
 
 use crate::documents::DocumentContent;
 use crate::ids::{DocumentId, TaskId};
@@ -36,12 +37,13 @@ impl TaskStatus {
     }
 }
 
-/// What a task runs on: a dedicated background thread, or the platform's shared async executor
-/// (phase 2).
+/// What a task runs on: a dedicated background thread, the platform's shared async executor
+/// (phase 2), or the web's inline UI-thread execution (a bounded task on wasm32).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskKind {
     Thread,
     Async,
+    Inline,
 }
 
 impl TaskKind {
@@ -49,6 +51,7 @@ impl TaskKind {
         match self {
             TaskKind::Thread => "Thread",
             TaskKind::Async => "Async",
+            TaskKind::Inline => "Inline",
         }
     }
 }
@@ -137,7 +140,7 @@ pub enum TaskEvent {
 pub struct ProgressHandle {
     id: TaskId,
     tx: mpsc::Sender<TaskEvent>,
-    cancel: Arc<AtomicBool>,
+    cancel: CancelFlag,
 }
 
 impl ProgressHandle {
@@ -158,7 +161,7 @@ impl ProgressHandle {
         });
     }
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.cancel.is_cancelled()
     }
     /// Cooperative cancellation checkpoint: returns Err once cancelled, and the task should exit
     /// as soon as possible.
@@ -220,6 +223,8 @@ pub struct TaskSpec {
     pub cancellable: bool,
     pub input: Box<dyn std::any::Any + Send>,
     pub job: TaskJob,
+    /// The web execution policy: no background threads exist on wasm32.
+    pub wasm: WasmTaskPolicy,
 }
 
 /// The task manager: owned by the UI thread. Events are pumped out of the channel by the host's
@@ -228,7 +233,7 @@ pub struct TaskManager {
     next_id: u64,
     tx: mpsc::Sender<TaskEvent>,
     tasks: BTreeMap<u64, TaskInfo>,
-    cancel_flags: BTreeMap<u64, Arc<AtomicBool>>,
+    cancel_flags: BTreeMap<u64, CancelFlag>,
 }
 
 /// A task session: the handle the core holds after creating a task (ID + progress/cancellation
@@ -266,7 +271,7 @@ impl TaskManager {
                 detail: None,
             },
         );
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = CancelFlag::new();
         self.cancel_flags.insert(id.0, cancel.clone());
         TaskSession {
             id,
@@ -285,52 +290,66 @@ impl TaskManager {
     }
 
     pub fn spawn(&mut self, spec: TaskSpec) -> TaskId {
-        #[cfg(target_arch = "wasm32")]
-        {
-            // Web build: no thread support, so a background task ends straight away as failed
-            // (use an Async command instead).
-            let session = self.begin(&spec.title, spec.cancellable, TaskKind::Thread);
-            let _ = self.tx.send(TaskEvent::Finished {
-                id: session.id,
-                outcome: TaskOutcome::Failed {
-                    error: "The web build does not support background thread tasks \
-                            (use an async command instead)"
-                        .to_string(),
-                },
-            });
-            return session.id;
+        let execution = task_execution(spec.wasm);
+        let kind = match execution {
+            TaskExecution::Inline => TaskKind::Inline,
+            TaskExecution::Thread | TaskExecution::Unavailable => TaskKind::Thread,
+        };
+        let session = self.begin(&spec.title, spec.cancellable, kind);
+        match execution {
+            TaskExecution::Inline => {
+                // Web: the spec opted into synchronous bounded work on the UI thread.
+                let mut ctx = TaskCtx::new(session.handle.clone(), spec.input);
+                let outcome = match (spec.job)(&mut ctx) {
+                    Ok(commit) => TaskOutcome::Succeeded { note: None, commit },
+                    Err(TaskFailure::Cancelled) => TaskOutcome::Cancelled,
+                    Err(TaskFailure::Error(e)) => TaskOutcome::Failed { error: e },
+                };
+                let _ = self.tx.send(TaskEvent::Finished {
+                    id: session.id,
+                    outcome,
+                });
+            }
+            TaskExecution::Unavailable => {
+                // Web: no thread support, and the task did not opt into inline work.
+                let _ = self.tx.send(TaskEvent::Finished {
+                    id: session.id,
+                    outcome: TaskOutcome::Failed {
+                        error: "The web build does not support background thread tasks \
+                                (use an async command instead)"
+                            .to_string(),
+                    },
+                });
+            }
+            TaskExecution::Thread => {
+                let handle = session.handle.clone();
+                let tx = self.tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("wb-task-{}", session.id.0))
+                    .spawn(move || {
+                        let mut ctx = TaskCtx::new(handle, spec.input);
+                        let outcome = match (spec.job)(&mut ctx) {
+                            Ok(commit) => TaskOutcome::Succeeded { note: None, commit },
+                            Err(TaskFailure::Cancelled) => TaskOutcome::Cancelled,
+                            Err(TaskFailure::Error(e)) => TaskOutcome::Failed { error: e },
+                        };
+                        let _ = tx.send(TaskEvent::Finished {
+                            id: session.id,
+                            outcome,
+                        });
+                    })
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to create the task thread: {e}"))
+                    .ok();
+            }
         }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let session = self.begin(&spec.title, spec.cancellable, TaskKind::Thread);
-            let handle = session.handle.clone();
-            let tx = self.tx.clone();
-            let _ = std::thread::Builder::new()
-                .name(format!("wb-task-{}", session.id.0))
-                .spawn(move || {
-                    let mut ctx = TaskCtx::new(handle, spec.input);
-                    let outcome = match (spec.job)(&mut ctx) {
-                        Ok(commit) => TaskOutcome::Succeeded { note: None, commit },
-                        Err(TaskFailure::Cancelled) => TaskOutcome::Cancelled,
-                        Err(TaskFailure::Error(e)) => TaskOutcome::Failed { error: e },
-                    };
-                    let _ = tx.send(TaskEvent::Finished {
-                        id: session.id,
-                        outcome,
-                    });
-                })
-                .map(|_| ())
-                .map_err(|e| format!("Failed to create the task thread: {e}"))
-                .ok();
-            session.id
-        }
+        session.id
     }
 
     /// Request cooperative cancellation.
     pub fn request_cancel(&mut self, id: TaskId) {
         if let Some(flag) = self.cancel_flags.get(&id.0) {
-            flag.store(true, Ordering::Relaxed);
+            flag.cancel();
             if let Some(info) = self.tasks.get_mut(&id.0) {
                 if !info.status.is_terminal() {
                     info.stage =

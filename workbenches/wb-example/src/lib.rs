@@ -339,6 +339,7 @@ fn register_commands(reg: &mut Registry) {
                         revision,
                         base,
                     }),
+                    wasm: wb::WasmTaskPolicy::Unsupported,
                     job: Box::new(|task: &mut wb::TaskCtx| {
                         let Some(input) = task.input::<GenerateInput>() else {
                             return Err(wb::TaskFailure::Error("Missing task input".to_string()));
@@ -413,6 +414,7 @@ fn register_commands(reg: &mut Registry) {
                     title: "Slow Task".to_string(),
                     cancellable: true,
                     input: Box::new(()),
+                    wasm: wb::WasmTaskPolicy::Unsupported,
                     job: Box::new(|task: &mut wb::TaskCtx| {
                         let steps = 25u32;
                         for step in 0..steps {

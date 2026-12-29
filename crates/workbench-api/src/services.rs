@@ -129,6 +129,8 @@ pub struct ServiceHost {
     /// under; run by the platform's tick.
     tick_hooks: Vec<(TickHookId, TickHook)>,
     next_tick_hook_id: TickHookId,
+    tick_hooks_running: bool,
+    tick_hooks_removed: Vec<TickHookId>,
     /// The installed collaboration session's command sink (see [`CommandSink`]).
     command_sink: Option<Box<dyn CommandSink>>,
 }
@@ -162,6 +164,8 @@ impl ServiceHost {
             task_rx,
             tick_hooks: Vec::new(),
             next_tick_hook_id: 0,
+            tick_hooks_running: false,
+            tick_hooks_removed: Vec::new(),
             command_sink: None,
         }
     }
@@ -295,17 +299,35 @@ impl ServiceHost {
     }
 
     /// Removes a tick hook by id (a no-op when it is already gone).
+    ///
+    /// A hook may remove itself (or another hook) while the tick hooks are
+    /// running; the removal is applied when the current pass ends.
     pub fn remove_tick_hook(&mut self, id: TickHookId) {
-        self.tick_hooks.retain(|(hook_id, _)| *hook_id != id);
+        if self.tick_hooks_running {
+            self.tick_hooks_removed.push(id);
+        } else {
+            self.tick_hooks.retain(|(hook_id, _)| *hook_id != id);
+        }
     }
 
     /// Runs every registered hook; returns whether any reported a change.
     pub fn run_tick_hooks(&mut self) -> bool {
+        if self.tick_hooks_running {
+            return false;
+        }
+        self.tick_hooks_running = true;
         let mut hooks = std::mem::take(&mut self.tick_hooks);
         let mut changed = false;
         for (_, hook) in hooks.iter_mut() {
             changed |= hook(self);
         }
+        self.tick_hooks_running = false;
+        let removed = std::mem::take(&mut self.tick_hooks_removed);
+        hooks.retain(|(id, _)| !removed.contains(id));
+        // Hooks registered during the pass (on_tick pushed them onto the
+        // temporarily empty list) run from the next tick.
+        let added = std::mem::take(&mut self.tick_hooks);
+        hooks.extend(added);
         self.tick_hooks = hooks;
         changed
     }

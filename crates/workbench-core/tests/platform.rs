@@ -464,6 +464,7 @@ fn task_progress_cancel_and_final_state() {
         title: "Test task".into(),
         cancellable: true,
         input: Box::new(()),
+        wasm: wb::WasmTaskPolicy::Unsupported,
         job: Box::new(move |ctx: &mut wb::TaskCtx| {
             for i in 0..10u32 {
                 ctx.check_cancelled()?;
@@ -512,6 +513,7 @@ fn task_tick_still_reports_redraw_after_task_finishes() {
         title: "Tick regression task".into(),
         cancellable: false,
         input: Box::new(()),
+        wasm: wb::WasmTaskPolicy::Unsupported,
         job: Box::new(move |_ctx: &mut wb::TaskCtx| {
             std::thread::sleep(std::time::Duration::from_millis(50));
             let _ = done_tx.send(());
@@ -775,6 +777,32 @@ fn tick_hooks_run_each_tick_and_report_their_own_changes() {
     news.store(false, Ordering::SeqCst);
     assert!(!a.frame_tick(0.0), "a removed hook no longer runs");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// A tick hook may remove itself while the pass is running (a panel closes on
+/// its background edit's completion inside the hook). The removal applies
+/// when the pass ends, so the hook does not survive the pass that removed it.
+#[test]
+fn tick_hook_can_remove_itself_during_the_pass() {
+    let mut a = app();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let slot: Arc<std::sync::Mutex<Option<wb::TickHookId>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let calls_in_hook = Arc::clone(&calls);
+    let slot_in_hook = Arc::clone(&slot);
+    let id = a.host.on_tick(Box::new(move |host| {
+        calls_in_hook.fetch_add(1, Ordering::SeqCst);
+        if let Some(id) = *slot_in_hook.lock().unwrap() {
+            host.remove_tick_hook(id);
+        }
+        true
+    }));
+    *slot.lock().unwrap() = Some(id);
+
+    assert!(a.frame_tick(0.0));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!a.frame_tick(0.0), "the self-removed hook is gone");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]

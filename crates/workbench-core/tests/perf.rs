@@ -150,6 +150,7 @@ fn perf_background_task_pump_throughput() {
             title: format!("Task {i}"),
             cancellable: false,
             input: Box::new(()),
+            wasm: wb::WasmTaskPolicy::Unsupported,
             job: Box::new(|_ctx: &mut wb::TaskCtx| {
                 std::thread::sleep(std::time::Duration::from_millis(1));
                 Ok(None)
