@@ -437,6 +437,11 @@ pub trait AppServices {
     fn dispatch(&mut self, command: &str, args: &CommandArgs) -> CommandResult;
     /// Open a central view; with `bind_document` true it binds the active document.
     fn open_view(&mut self, view_type: &str, bind_document: bool) -> Result<(), String>;
+    /// Continue a project switch the user approved in the `ProjectSwitch`
+    /// dialog. Products without project-scoped UI state refuse it.
+    fn continue_project_switch(&mut self) -> Result<(), String> {
+        Err("Project switch is not supported".to_string())
+    }
     /// Close the active central tab.
     fn close_active_view(&mut self) -> Result<(), String>;
     /// Activate the next central tab (wraps).

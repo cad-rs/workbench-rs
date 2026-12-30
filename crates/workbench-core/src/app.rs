@@ -545,7 +545,7 @@ impl AppRuntime {
                 });
                 match (self.active_project_scope.clone(), scope) {
                     (Some(current), Some(next)) if current != next => {
-                        self.switch_project_layout(&next);
+                        self.switch_project_layout(&next, false);
                     }
                     (None, Some(next)) => self.active_project_scope = Some(next),
                     (Some(_), None) => self.active_project_scope = None,
@@ -1380,10 +1380,10 @@ impl AppRuntime {
     /// Switch the UI state to `scope`: save the outgoing project's layout,
     /// then apply the incoming project's saved layout and reopen its
     /// documents. A project with no saved layout keeps the current tabs.
-    fn switch_project_layout(&mut self, scope: &str) {
-        // Do not drop unsaved work silently: keep the current layout until the
-        // user saves or closes the dirty documents. The next active-document
-        // change retries the switch.
+    ///
+    /// With dirty documents and `force == false`, the switch waits for the
+    /// `ProjectSwitch` dialog instead of silently discarding the tab layout.
+    fn switch_project_layout(&mut self, scope: &str, force: bool) {
         let dirty: Vec<String> = self
             .host
             .docs
@@ -1391,13 +1391,17 @@ impl AppRuntime {
             .filter(|doc| doc.dirty)
             .map(|doc| doc.title.clone())
             .collect();
-        if !dirty.is_empty() {
+        if !dirty.is_empty() && !force {
+            self.host.ws.pending_project_scope = Some(scope.to_string());
+            self.host.ws.dialog = Some(api::PlatformDialog::ProjectSwitch);
             self.host.log.warn(format!(
-                "Keeping the current workspace layout: unsaved documents ({}); save or close them first",
+                "Unsaved documents ({}); asking before switching project layout",
                 dirty.join(", ")
             ));
             return;
         }
+        self.host.ws.pending_project_scope = None;
+        self.host.ws.dialog = None;
         if let Some(previous) = self.active_project_scope.clone() {
             if let Ok(json) = self.layout_json(serde_json::Value::Null, None) {
                 let _ = self
@@ -1447,6 +1451,26 @@ impl AppRuntime {
             .info(format!("Switched to project UI state `{scope}`"));
         for msg in skipped {
             self.host.log.warn(msg);
+        }
+    }
+
+    /// Continue a project switch the user approved while documents are dirty.
+    pub fn continue_project_switch(&mut self) -> Result<(), String> {
+        let scope = self
+            .host
+            .ws
+            .pending_project_scope
+            .take()
+            .ok_or("No pending project switch")?;
+        self.switch_project_layout(&scope, true);
+        Ok(())
+    }
+
+    /// Cancel a pending project switch and keep the current workspace.
+    pub fn cancel_project_switch(&mut self) {
+        self.host.ws.pending_project_scope = None;
+        if self.host.ws.dialog == Some(api::PlatformDialog::ProjectSwitch) {
+            self.host.ws.dialog = None;
         }
     }
 
@@ -1619,6 +1643,10 @@ impl api::AppServices for AppRuntime {
         self.host.ws.open_view(&type_id, doc, None)?;
         self.snapshot = self.make_snapshot();
         Ok(())
+    }
+
+    fn continue_project_switch(&mut self) -> Result<(), String> {
+        AppRuntime::continue_project_switch(self)
     }
 
     fn close_active_view(&mut self) -> Result<(), String> {

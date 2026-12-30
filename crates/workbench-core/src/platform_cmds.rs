@@ -28,6 +28,8 @@ pub const REDO: &str = "app.redo";
 pub const CLOSE_ACTIVE_VIEW: &str = "app.close_active_view";
 pub const OPEN_DOCUMENT_TAB: &str = "app.open_document_tab";
 pub const CLOSE_DOCUMENT: &str = "app.close_document";
+pub const PROJECT_SWITCH_CONTINUE: &str = "app.project_switch.continue";
+pub const PROJECT_SWITCH_CANCEL: &str = "app.project_switch.cancel";
 pub const NEXT_TAB: &str = "app.next_tab";
 pub const PREV_TAB: &str = "app.prev_tab";
 pub const RENAME_ACTIVE_TAB: &str = "app.rename_active_tab";
@@ -736,6 +738,30 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
                     Some(_) => CommandResult::done_with(format!("Closed document \"{title}\"")),
                     None => CommandResult::failed("No such document"),
                 }
+            },
+        ),
+    );
+
+    registry.register_command(
+        CommandDef::sync(
+            PROJECT_SWITCH_CONTINUE,
+            "Continue Project Switch",
+            |ctx: &mut CommandCtx, _args: &CommandArgs| {
+                match ctx.continue_project_switch() {
+                    Ok(()) => CommandResult::done_with("Project layout switched"),
+                    Err(e) => CommandResult::failed(e),
+                }
+            },
+        ),
+    );
+    registry.register_command(
+        CommandDef::sync(
+            PROJECT_SWITCH_CANCEL,
+            "Cancel Project Switch",
+            |ctx: &mut CommandCtx, _args: &CommandArgs| {
+                ctx.host().ws.pending_project_scope = None;
+                ctx.host().ws.dialog = None;
+                CommandResult::done()
             },
         ),
     );

@@ -46,6 +46,9 @@ mod shortcuts;
 /// The question about unsaved documents as the window closes.
 mod unsaved;
 
+/// The question about switching projects while documents are dirty.
+mod project_switch;
+
 /// Settings text-edit overlay (gpui-component Input hosted at root level).
 pub(crate) mod text_edit;
 

@@ -579,6 +579,10 @@ impl<'a> CommandCtx<'a> {
     pub fn open_view(&mut self, view_type: &str, bind_document: bool) -> Result<(), String> {
         self.app.open_view(view_type, bind_document)
     }
+    /// Continue a project switch the user approved in the dialog.
+    pub fn continue_project_switch(&mut self) -> Result<(), String> {
+        self.app.continue_project_switch()
+    }
     pub fn close_active_view(&mut self) -> Result<(), String> {
         self.app.close_active_view()
     }

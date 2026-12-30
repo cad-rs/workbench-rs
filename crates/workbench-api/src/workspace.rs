@@ -64,6 +64,8 @@ pub enum PlatformDialog {
     UnsavedChanges,
     /// A save was refused because the file changed on disk.
     FileChanged,
+    /// Switching to another project while documents are dirty.
+    ProjectSwitch,
 }
 
 /// A save refused because the file on disk changed since the document last
@@ -692,6 +694,8 @@ pub struct WorkspaceState {
     pub ribbon_collapse_enabled: bool,
     /// The open dialog (set by its command; the frontend renders it and closes it).
     pub dialog: Option<PlatformDialog>,
+    /// The project scope waiting for the `ProjectSwitch` dialog.
+    pub pending_project_scope: Option<String>,
     /// Unsaved work is settled, so the frontend should close the window, then clear this.
     pub close_approved: bool,
     /// A page for the frontend to open in the browser, which then clears this.
@@ -762,6 +766,7 @@ impl WorkspaceState {
             close_approved: false,
             url_to_open: None,
             clipboard_text: None,
+            pending_project_scope: None,
             text_edit: None,
             command_panel: None,
             command_flyout_open: false,

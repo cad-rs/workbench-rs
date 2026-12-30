@@ -34,6 +34,7 @@ pub(crate) fn overlay(
         wb::PlatformDialog::Shortcuts => crate::shortcuts::overlay(core, focus, cx),
         wb::PlatformDialog::UnsavedChanges => crate::unsaved::overlay(core, focus, cx),
         wb::PlatformDialog::FileChanged => crate::file_changed::overlay(core, focus, cx),
+        wb::PlatformDialog::ProjectSwitch => crate::project_switch::overlay(core, focus, cx),
     })
 }
 
