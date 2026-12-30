@@ -214,6 +214,89 @@ impl wb::ViewInstance for PluginsPanel {
     }
 }
 
+/// The open documents panel: one clickable row per open document. Clicking a
+/// row activates it and shows it in its preferred view.
+pub struct DocumentsPanel;
+
+impl wb::ViewInstance for DocumentsPanel {
+    fn type_id(&self) -> wb::ViewTypeId {
+        wb::ViewTypeId::new("app.panel.documents")
+    }
+    fn title(&self) -> String {
+        "Documents".to_string()
+    }
+    fn element(&mut self, host: &mut dyn wb::AppServices) -> Option<Box<dyn std::any::Any>> {
+        let host = host.host();
+        let tr = |k: &str| host.tr(k);
+        let docs: Vec<(u64, String, bool, Option<String>)> = host
+            .docs
+            .docs()
+            .map(|doc| {
+                (
+                    doc.id.0,
+                    doc.title.clone(),
+                    doc.dirty,
+                    doc.location.as_ref().map(|location| location.key.clone()),
+                )
+            })
+            .collect();
+        if docs.is_empty() {
+            let element: AnyElement = div()
+                .p_3()
+                .text_size(px(12.))
+                .text_color(col(Color::GRAY))
+                .child(tr("No open documents"))
+                .into_any_element();
+            return Some(Box::new(element));
+        }
+        let rows: Vec<AnyElement> = docs
+            .into_iter()
+            .map(|(id, title, dirty, location)| {
+                let label = format!("{title}{}", if dirty { " •" } else { "" });
+                div()
+                    .id(gpui::SharedString::from(format!("doc-panel-{id}")))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(gpui::rgb(0x33363F)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(col(Color::LIGHT_GRAY))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(col(Color::GRAY))
+                            .child(location.unwrap_or_default()),
+                    )
+                    .on_click(move |_ev, window, _cx| {
+                        let _ = wb::dispatch(
+                            "app.open_document_tab",
+                            wb::CommandArgs::new().with("id", id.to_string()),
+                        );
+                        window.refresh();
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let element: AnyElement = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .children(rows)
+            .overflow_y_scrollbar()
+            .into_any_element();
+        Some(Box::new(element))
+    }
+}
+
 /// Register the two platform panels into a product's registry.
 ///
 /// Called from the frontend's assembly stage, before `platform_cmds::register`
@@ -240,5 +323,17 @@ pub fn register(reg: &mut Registry) {
             || Box::new(PluginsPanel),
         )
         .icon(workbench_core::assets::icons::PLUGINS),
+    );
+    reg.register_panel(
+        PanelDef::new(
+            "app.panel.documents",
+            "Documents",
+            wb::DockArea::Left,
+            220.0,
+            3,
+            || Box::new(DocumentsPanel),
+        )
+        .icon(workbench_core::assets::icons::OPEN)
+        .visible_by_default(false),
     );
 }

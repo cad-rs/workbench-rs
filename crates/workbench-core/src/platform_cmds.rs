@@ -24,6 +24,7 @@ pub const SAVE_CONFLICT_CANCEL: &str = "app.save_conflict.cancel";
 pub const UNDO: &str = "app.undo";
 pub const REDO: &str = "app.redo";
 pub const CLOSE_ACTIVE_VIEW: &str = "app.close_active_view";
+pub const OPEN_DOCUMENT_TAB: &str = "app.open_document_tab";
 pub const NEXT_TAB: &str = "app.next_tab";
 pub const PREV_TAB: &str = "app.prev_tab";
 pub const RENAME_ACTIVE_TAB: &str = "app.rename_active_tab";
@@ -606,6 +607,41 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
             }
         })
         .hotkey(Hotkey::new(KeyCode::W).ctrl(true)),
+    );
+
+    // Activate an already-open document and show it in its preferred view.
+    // The document panel (and command palette) use this to focus a tab.
+    registry.register_command(
+        CommandDef::sync(
+            OPEN_DOCUMENT_TAB,
+            "Open Document Tab",
+            |ctx: &mut CommandCtx, args: &CommandArgs| {
+                let Some(document_id) = args
+                    .get("id")
+                    .and_then(|raw| raw.parse::<u64>().ok())
+                    .map(api::DocumentId)
+                else {
+                    return CommandResult::failed("Missing or invalid document id");
+                };
+                let view = {
+                    let docs = &ctx.host().docs;
+                    let Some(document) = docs.get(document_id) else {
+                        return CommandResult::failed("No such document");
+                    };
+                    docs.type_of(&document.type_id)
+                        .and_then(|def| def.open_view)
+                        .and_then(|open| open(document.content.as_ref()))
+                };
+                ctx.host().docs.set_active(Some(document_id));
+                match view {
+                    Some(view) => match ctx.open_view(view.as_str(), true) {
+                        Ok(()) => CommandResult::done_with("Activated document"),
+                        Err(e) => CommandResult::failed(e),
+                    },
+                    None => CommandResult::done_with("Activated document (no default view)"),
+                }
+            },
+        ),
     );
 
     // Tab navigation / rename / bulk close.
