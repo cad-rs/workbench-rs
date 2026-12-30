@@ -27,6 +27,7 @@ use gpui_component::dock::{
     panel_handle, register_panel, BasePanel, DockArea as GpuiDockArea, DockAreaState, DockLayout,
     DockPlacement, DockSkin, Panel, PanelControl, PanelEvent, PanelInfo, PanelState,
 };
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
 use workbench_api as wb;
 
@@ -256,6 +257,26 @@ impl WbPanel {
     }
 }
 
+/// One tab context-menu item: activate the right-clicked tab, then run the
+/// command with the given arguments.
+fn tab_menu_item(
+    label: String,
+    core: SharedCore,
+    tab: u64,
+    command: &'static str,
+    args: wb::CommandArgs,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label).on_click(move |_event, _window, _cx| {
+        let mut guard = crate::lock(&core);
+        let mut ctx = wb::CommandCtx::new(&mut *guard);
+        let _ = ctx.run_with(
+            "app.activate_tab",
+            wb::CommandArgs::new().with("id", tab.to_string()),
+        );
+        let _ = ctx.run_with(command, args.clone());
+    })
+}
+
 /// The panel's title and icon, read live from the model (also used by the
 /// writeback tests, which drive the same logic without a dock panel entity).
 /// Titles are i18n keys (source string = key): translated here, the single
@@ -386,7 +407,89 @@ impl Panel for WbPanel {
         if let Some(icon) = icon {
             row = row.child(svg().path(icon).size(px(13.0)));
         }
-        row.child(text)
+        if let PanelRef::Central { instance_id } = self.r {
+            let core = self.ctx.core.clone();
+            let (new_tab, duplicate, split_right, split_down, copy_link, close, close_others, close_all) = {
+                let guard = crate::lock(&core);
+                let host = &guard.host;
+                (
+                    host.tr("New Tab"),
+                    host.tr("Duplicate View"),
+                    host.tr("Split Right"),
+                    host.tr("Split Down"),
+                    host.tr("Copy View Link"),
+                    host.tr("Close Tab"),
+                    host.tr("Close Other Tabs"),
+                    host.tr("Close All Tabs"),
+                )
+            };
+            return row
+                .child(text)
+                .id(SharedString::from(format!("tab-context-{instance_id}")))
+                .context_menu(move |menu, _window, _cx| {
+                    let close_args =
+                        wb::CommandArgs::new().with("id", instance_id.to_string());
+                    menu.item(tab_menu_item(
+                        new_tab.clone(),
+                        core.clone(),
+                        instance_id,
+                        "app.new_document",
+                        wb::CommandArgs::default(),
+                    ))
+                    .item(tab_menu_item(
+                        duplicate.clone(),
+                        core.clone(),
+                        instance_id,
+                        "rcad.view3d.tab_duplicate",
+                        wb::CommandArgs::default(),
+                    ))
+                    .item(tab_menu_item(
+                        split_right.clone(),
+                        core.clone(),
+                        instance_id,
+                        "rcad.view3d.tab_beside",
+                        wb::CommandArgs::default(),
+                    ))
+                    .item(tab_menu_item(
+                        split_down.clone(),
+                        core.clone(),
+                        instance_id,
+                        "rcad.view3d.tab_equal_sizes",
+                        wb::CommandArgs::default(),
+                    ))
+                    .item(tab_menu_item(
+                        copy_link.clone(),
+                        core.clone(),
+                        instance_id,
+                        "rcad.view3d.view_link",
+                        wb::CommandArgs::default(),
+                    ))
+                    .item(PopupMenuItem::separator())
+                    .item(tab_menu_item(
+                        close.clone(),
+                        core.clone(),
+                        instance_id,
+                        "app.close_tab",
+                        close_args,
+                    ))
+                    .item(tab_menu_item(
+                        close_others.clone(),
+                        core.clone(),
+                        instance_id,
+                        "app.close_other_tabs",
+                        wb::CommandArgs::default(),
+                    ))
+                    .item(tab_menu_item(
+                        close_all.clone(),
+                        core.clone(),
+                        instance_id,
+                        "app.close_all_tabs",
+                        wb::CommandArgs::default(),
+                    ))
+                })
+                .into_any_element();
+        }
+        row.child(text).into_any_element()
     }
 
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {

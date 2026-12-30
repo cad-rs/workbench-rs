@@ -28,6 +28,8 @@ pub const REDO: &str = "app.redo";
 pub const CLOSE_ACTIVE_VIEW: &str = "app.close_active_view";
 pub const OPEN_DOCUMENT_TAB: &str = "app.open_document_tab";
 pub const CLOSE_DOCUMENT: &str = "app.close_document";
+pub const ACTIVATE_TAB: &str = "app.activate_tab";
+pub const CLOSE_TAB: &str = "app.close_tab";
 pub const PROJECT_SWITCH_CONTINUE: &str = "app.project_switch.continue";
 pub const PROJECT_SWITCH_CANCEL: &str = "app.project_switch.cancel";
 pub const NEXT_TAB: &str = "app.next_tab";
@@ -109,6 +111,15 @@ fn register_builtin_locales(registry: &mut Registry) {
             ("Open Document Tab", "打开文档标签"),
             ("New Document of Type…", "新建指定类型文档…"),
             ("Apply New Document of Type", "应用新建指定类型文档"),
+            ("New Tab", "新建标签"),
+            ("Duplicate View", "复制视图"),
+            ("Split Right", "向右分屏"),
+            ("Split Down", "向下分屏"),
+            ("Copy View Link", "复制视图链接"),
+            ("Close Other Tabs", "关闭其他标签"),
+            ("Close All Tabs", "关闭所有标签"),
+            ("Activate Tab", "激活标签"),
+            ("Close Tab", "关闭标签"),
             // Command search palette.
             ("Type a command name or keyword", "输入命令名或关键词"),
             ("No matching commands", "没有匹配的命令"),
@@ -755,6 +766,54 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
         ),
     );
 
+    registry.register_command(
+        CommandDef::sync(
+            ACTIVATE_TAB,
+            "Activate Tab",
+            |ctx: &mut CommandCtx, args: &CommandArgs| {
+                let Some(tab_id) = args
+                    .get("id")
+                    .and_then(|raw| raw.parse::<u64>().ok())
+                    .map(api::TabInstanceId)
+                else {
+                    return CommandResult::failed("Missing or invalid tab id");
+                };
+                ctx.host().ws.activate_tab_by_instance(tab_id);
+                if let Some(document) = ctx.host().ws.active_tab().and_then(|tab| tab.document) {
+                    ctx.host().docs.set_active(Some(document));
+                }
+                CommandResult::done()
+            },
+        ),
+    );
+    registry.register_command(
+        CommandDef::sync(
+            CLOSE_TAB,
+            "Close Tab",
+            |ctx: &mut CommandCtx, args: &CommandArgs| {
+                let Some(tab_id) = args
+                    .get("id")
+                    .and_then(|raw| raw.parse::<u64>().ok())
+                    .map(api::TabInstanceId)
+                else {
+                    return CommandResult::failed("Missing or invalid tab id");
+                };
+                let index = ctx
+                    .host()
+                    .ws
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.instance_id == tab_id);
+                match index {
+                    Some(index) => {
+                        ctx.host().ws.close_tab(index);
+                        CommandResult::done()
+                    }
+                    None => CommandResult::failed("No such tab"),
+                }
+            },
+        ),
+    );
     registry.register_command(
         CommandDef::sync(
             PROJECT_SWITCH_CONTINUE,
