@@ -100,6 +100,10 @@ pub struct AppRuntime {
     layout_key: String,
     /// Product hook mapping an open document to its project scope.
     project_scope: Option<Arc<dyn Fn(&api::Document) -> Option<String> + Send + Sync>>,
+    /// The project scope whose layout is currently loaded (None: global).
+    active_project_scope: Option<String>,
+    /// The active document as of the last project-scope check.
+    last_active_document: Option<api::DocumentId>,
     /// The layout as last loaded or saved, so an unchanged one isn't rewritten.
     saved_layout: Option<String>,
     /// None when the product limits nothing.
@@ -529,6 +533,24 @@ impl AppRuntime {
                 let before = self.host.docs.active_id();
                 self.host.docs.set_active(doc);
                 changed |= self.host.docs.active_id() != before;
+            }
+        }
+        // Follow the active document's project: moving to another project
+        // restores that project's saved workspace layout.
+        if let Some(doc_id) = self.host.docs.active_id() {
+            if self.last_active_document != Some(doc_id) {
+                self.last_active_document = Some(doc_id);
+                let scope = self.project_scope.as_ref().and_then(|scope| {
+                    self.host.docs.get(doc_id).and_then(|doc| scope(doc))
+                });
+                match (self.active_project_scope.clone(), scope) {
+                    (Some(current), Some(next)) if current != next => {
+                        self.switch_project_layout(&next);
+                    }
+                    (None, Some(next)) => self.active_project_scope = Some(next),
+                    (Some(_), None) => self.active_project_scope = None,
+                    _ => {}
+                }
             }
         }
         // Sync the titles of document-bound tabs (including the unsaved marker)
@@ -1248,18 +1270,14 @@ impl AppRuntime {
 
     // ---- Layout persistence (design.md §6.5) ----
 
-    /// Save the layout; `ui` is the GUI frontend's private physical layout data, `dock` the
-    /// dock area's physical layout (the frontend's serialized `DockArea::dump`). Returns
-    /// whether it was written: a layout equal to the last one loaded or saved is not rewritten
-    /// (the web calls this periodically).
-    pub fn save_layout(
+    /// Build the layout JSON: the workspace model plus each tab's document
+    /// file, so a restart can reopen the tab.
+    fn layout_json(
         &mut self,
         ui: serde_json::Value,
         dock: Option<serde_json::Value>,
-    ) -> Result<bool, String> {
+    ) -> Result<String, String> {
         let mut file = self.host.ws.save_layout();
-        // The workspace model only has document IDs; attach each bound
-        // document's file so a restart can reopen the tab.
         for (saved, tab) in file.tabs.iter_mut().zip(self.host.ws.tabs.iter()) {
             saved.document = tab
                 .document
@@ -1269,7 +1287,19 @@ impl AppRuntime {
         }
         file.ui = Some(ui);
         file.dock = dock;
-        let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&file).map_err(|e| e.to_string())
+    }
+
+    /// Save the layout; `ui` is the GUI frontend's private physical layout data, `dock` the
+    /// dock area's physical layout (the frontend's serialized `DockArea::dump`). Returns
+    /// whether it was written: a layout equal to the last one loaded or saved is not rewritten
+    /// (the web calls this periodically).
+    pub fn save_layout(
+        &mut self,
+        ui: serde_json::Value,
+        dock: Option<serde_json::Value>,
+    ) -> Result<bool, String> {
+        let json = self.layout_json(ui, dock)?;
         // Keep a per-project layout alongside the global one: the project
         // layout is what a restart of that project restores.
         let scope = self
@@ -1298,12 +1328,20 @@ impl AppRuntime {
     pub fn load_layout(&mut self) -> Option<RestoredLayout> {
         // The last opened project's layout wins; the global one is the
         // fallback (first launch, or a product without project scopes).
-        let project_text = self
+        let last_project = self
             .state
             .read("ui/last_project")
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|scope| self.state.read(&format!("projects/{scope}/layout.json")))
             .and_then(|bytes| String::from_utf8(bytes).ok());
+        let project_text = last_project.as_deref().and_then(|scope| {
+            self.state
+                .read(&format!("projects/{scope}/layout.json"))
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        });
+        self.active_project_scope = if project_text.is_some() {
+            last_project
+        } else {
+            None
+        };
         let text = project_text.or_else(|| {
             self.state
                 .read(&self.layout_key)
@@ -1339,6 +1377,62 @@ impl AppRuntime {
         })
     }
 
+    /// Switch the UI state to `scope`: save the outgoing project's layout,
+    /// then apply the incoming project's saved layout and reopen its
+    /// documents. A project with no saved layout keeps the current tabs.
+    fn switch_project_layout(&mut self, scope: &str) {
+        if let Some(previous) = self.active_project_scope.clone() {
+            if let Ok(json) = self.layout_json(serde_json::Value::Null, None) {
+                let _ = self
+                    .state
+                    .write(&format!("projects/{previous}/layout.json"), json.as_bytes());
+            }
+        }
+        let key = format!("projects/{scope}/layout.json");
+        let Some(bytes) = self.state.read(&key) else {
+            self.active_project_scope = Some(scope.to_string());
+            let _ = self.state.write("ui/last_project", scope.as_bytes());
+            self.host.log.info(
+                "No saved layout for this project; keeping the current tabs",
+            );
+            return;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            self.host
+                .log
+                .warn("The project layout is not valid UTF-8; keeping the current tabs");
+            return;
+        };
+        let file: api::LayoutFile = match serde_json::from_str(&text) {
+            Ok(file) => file,
+            Err(error) => {
+                self.host.log.warn(format!(
+                    "Could not parse the project layout; keeping the current tabs: {error}"
+                ));
+                return;
+            }
+        };
+        if file.version > api::LAYOUT_VERSION {
+            self.host.log.warn(format!(
+                "The project layout is from a newer format ({}); keeping the current tabs",
+                file.version
+            ));
+            return;
+        }
+        let skipped = self.host.ws.apply_layout(&file);
+        self.saved_layout = Some(text);
+        self.active_project_scope = Some(scope.to_string());
+        let _ = self.state.write("ui/last_project", scope.as_bytes());
+        self.restore_layout_documents();
+        self.snapshot = self.make_snapshot();
+        self.host
+            .log
+            .info(format!("Switched to project UI state `{scope}`"));
+        for msg in skipped {
+            self.host.log.warn(msg);
+        }
+    }
+
     /// Reopen the documents of tabs a restored layout marked as pending. Each
     /// read runs off the UI thread; the opened document is bound back to its
     /// tab. A tab whose file cannot be read is closed (it would otherwise show
@@ -1365,7 +1459,25 @@ impl AppRuntime {
                 bind_restored_tab(self, instance_id, doc_id);
                 continue;
             }
-            let Some(location) = saved.location() else {
+            let location = saved.location();
+            // The file may already be open (for example after a project
+            // switch); reuse it instead of reading a second copy.
+            let by_location = location.as_ref().and_then(|location| {
+                self.host
+                    .docs
+                    .docs()
+                    .find(|doc| {
+                        doc.location
+                            .as_ref()
+                            .is_some_and(|open| open.same_file(location))
+                    })
+                    .map(|doc| doc.id)
+            });
+            if let Some(doc_id) = by_location {
+                bind_restored_tab(self, instance_id, doc_id);
+                continue;
+            }
+            let Some(location) = location else {
                 close_restored_tab(self, instance_id);
                 continue;
             };
@@ -2324,6 +2436,8 @@ impl WorkbenchAppBuilder {
             state,
             layout_key,
             project_scope: self.project_scope.clone(),
+            active_project_scope: None,
+            last_active_document: None,
             saved_layout: None,
             autosave_accum: 0.0,
             lock_refresh_accum: 0.0,
