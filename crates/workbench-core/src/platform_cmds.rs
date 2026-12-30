@@ -10,6 +10,8 @@ use api::{
 };
 
 pub const NEW_DOCUMENT: &str = "app.new_document";
+pub const NEW_DOCUMENT_TYPE: &str = "app.new_document_type";
+pub const NEW_DOCUMENT_TYPE_APPLY: &str = "app.new_document_type_apply";
 pub const OPEN_DOCUMENT: &str = "app.open_document";
 pub const OPEN_RECENT: &str = "app.open_recent";
 pub const CLEAR_RECENT: &str = "app.recent.clear";
@@ -386,6 +388,59 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
         })
         .icon(crate::assets::icons::NEW)
         .hotkey(Hotkey::new(KeyCode::N).ctrl(true)),
+    );
+
+    // New document of a specific type: a prompt that lists the registered
+    // document types and delegates to `app.new_document` with `type`.
+    registry.register_command(
+        CommandDef::sync(
+            NEW_DOCUMENT_TYPE,
+            "New Document of Type…",
+            |ctx: &mut CommandCtx, _args: &CommandArgs| {
+                let (list, default_type) = {
+                    let types = ctx.host().docs.types();
+                    if types.is_empty() {
+                        return CommandResult::failed("The product registers no document types");
+                    }
+                    let list = types
+                        .iter()
+                        .map(|t| format!("{}={}", t.id.0, t.title))
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    (list, types.first().map(|t| t.id.0.clone()))
+                };
+                let default = ctx
+                    .host()
+                    .ws
+                    .default_document_type
+                    .clone()
+                    .or(default_type)
+                    .unwrap_or_default();
+                ctx.host().ws.text_edit = Some(TextEdit::prompt(
+                    "doc_type",
+                    default,
+                    NEW_DOCUMENT_TYPE_APPLY,
+                    format!("文档类型 id：{list}"),
+                ));
+                CommandResult::done()
+            },
+        ),
+    );
+    registry.register_command(
+        CommandDef::sync(
+            NEW_DOCUMENT_TYPE_APPLY,
+            "Apply New Document of Type",
+            |ctx: &mut CommandCtx, args: &CommandArgs| {
+                let raw = args.get("value").map(str::trim).unwrap_or_default();
+                if raw.is_empty() {
+                    return CommandResult::failed("缺少文档类型 id");
+                }
+                if !ctx.host().docs.types().iter().any(|t| t.id.0 == raw) {
+                    return CommandResult::failed(format!("未注册的文档类型：{raw}"));
+                }
+                ctx.run_with(NEW_DOCUMENT, CommandArgs::new().with("type", raw))
+            },
+        ),
     );
 
     // Open document
