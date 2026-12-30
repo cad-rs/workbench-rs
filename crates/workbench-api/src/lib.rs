@@ -61,10 +61,10 @@ pub use command::{
 pub use command_panel::{
     CommandButton, CommandChoice, CommandField, CommandFieldKind, CommandPanel, COMMAND_PANEL_ID,
 };
-pub use dispatch::{clear_dispatcher, dispatch, publish_dispatcher};
+pub use dispatch::{clear_dispatcher, dispatch, publish_dispatcher, Dispatcher};
 pub use documents::{
     Document, DocumentContent, DocumentFormat, DocumentRef, DocumentService, DocumentTypeDef,
-    FormatUpgrade, PendingSave, SaveOutcome, StableIdFn, UndoHooks, ViewRef,
+    FormatUpgrade, OpenHook, PendingSave, SaveHook, SaveOutcome, StableIdFn, UndoHooks, ViewRef,
 };
 pub use geo::{Color, Point, Rect, Size};
 pub use i18n::Localizer;
@@ -77,8 +77,8 @@ pub use log::{LogEntry, LogLevel, LogStore};
 pub use product::{I18nSection, ProductProfile, ProductToml};
 pub use registry::Registry;
 pub use services::{
-    AppServices, CommandSink, CrashReporter, FileThen, IoTask, PluginEntry, RuntimeStats,
-    ServiceHost, TickHook, TickHookId, UiThen,
+    AppServices, CommandSink, CrashReporter, FileDialogAction, FileThen, IoTask, PluginEntry,
+    RuntimeStats, ServiceHost, TickHook, TickHookId, UiThen,
 };
 pub use settings::{load_settings, SettingKind, SettingScope, SettingSpec, Settings};
 pub use state::StateStore;
@@ -100,6 +100,6 @@ pub use workspace::AccountPhase;
 pub use workspace::{
     DockArea, FileConflict, ItemSize, LayoutFile, PanelDef, PanelSlot, PlatformDialog,
     RibbonItemKind, RibbonTab,
-    SavedPanel, SavedTab, SplitDirection, TabSlot, TextEdit, ToolbarGroup, ToolbarItem, ViewDef,
-    ViewFactory, WorkspaceState, LAYOUT_VERSION,
+    SavedPanel, SavedTab, SendAction, SplitDirection, TabSlot, TextEdit, ToolbarGroup, ToolbarItem,
+    ViewDef, ViewFactory, WorkspaceState, LAYOUT_VERSION,
 };

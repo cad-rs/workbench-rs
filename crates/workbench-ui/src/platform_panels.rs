@@ -251,60 +251,7 @@ impl wb::ViewInstance for DocumentsPanel {
         }
         let rows: Vec<AnyElement> = docs
             .into_iter()
-            .map(|(id, title, dirty, location)| {
-                let label = format!("{title}{}", if dirty { " •" } else { "" });
-                div()
-                    .id(gpui::SharedString::from(format!("doc-panel-{id}")))
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(gpui::rgb(0x33363F)))
-                    .child(
-                        div()
-                            .absolute()
-                            .right_1()
-                            .top_1()
-                            .px_1()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(col(Color::GRAY))
-                            .child("×")
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                move |_ev, _window, cx| {
-                                    cx.stop_propagation();
-                                    let _ = wb::dispatch(
-                                        "app.close_document",
-                                        wb::CommandArgs::new().with("id", id.to_string()),
-                                    );
-                                },
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(col(Color::LIGHT_GRAY))
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(col(Color::GRAY))
-                            .child(location.unwrap_or_default()),
-                    )
-                    .on_click(move |_ev, window, _cx| {
-                        let _ = wb::dispatch(
-                            "app.open_document_tab",
-                            wb::CommandArgs::new().with("id", id.to_string()),
-                        );
-                        window.refresh();
-                    })
-                    .into_any_element()
-            })
+            .map(document_row)
             .collect();
         let element: AnyElement = div()
             .size_full()
@@ -317,6 +264,64 @@ impl wb::ViewInstance for DocumentsPanel {
             .into_any_element();
         Some(Box::new(element))
     }
+}
+
+/// One document row: click opens/focuses it, the corner button closes it.
+fn document_row(
+    (id, title, dirty, location): (u64, String, bool, Option<String>),
+) -> AnyElement {
+    let label = format!("{title}{}", if dirty { " •" } else { "" });
+    div()
+        .id(gpui::SharedString::from(format!("doc-panel-{id}")))
+        .relative()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|style| style.bg(gpui::rgb(0x33363F)))
+        .child(
+            div()
+                .absolute()
+                .right_1()
+                .top_1()
+                .px_1()
+                .cursor_pointer()
+                .text_size(px(11.))
+                .text_color(col(Color::GRAY))
+                .child("×")
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    move |_ev, _window, cx| {
+                        cx.stop_propagation();
+                        let _ = wb::dispatch(
+                            "app.close_document",
+                            wb::CommandArgs::new().with("id", id.to_string()),
+                        );
+                    },
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(col(Color::LIGHT_GRAY))
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(10.))
+                .text_color(col(Color::GRAY))
+                .child(location.unwrap_or_default()),
+        )
+        .on_click(move |_ev, window, _cx| {
+            let _ = wb::dispatch(
+                "app.open_document_tab",
+                wb::CommandArgs::new().with("id", id.to_string()),
+            );
+            window.refresh();
+        })
+        .into_any_element()
 }
 
 /// Register the two platform panels into a product's registry.

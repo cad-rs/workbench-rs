@@ -5,7 +5,7 @@ use std::pin::Pin;
 
 use crate::documents::{PendingSave, SaveOutcome};
 use crate::ids::{CommandId, DocumentId};
-use crate::services::{AppServices, FileThen, IoTask, UiThen};
+use crate::services::{AppServices, FileDialogAction, FileThen, IoTask, UiThen};
 use crate::storage::{Entry, Location, StorageFuture};
 use crate::tasks::TaskSpec;
 
@@ -438,7 +438,7 @@ impl<'a> CommandCtx<'a> {
         &mut self,
         extensions: Vec<String>,
         default_name: Option<String>,
-        action: Box<dyn FnOnce(&mut dyn AppServices, Option<Location>)>,
+        action: FileDialogAction,
     ) {
         self.app.request_file_dialog(extensions, default_name, action);
     }
@@ -526,7 +526,7 @@ impl<'a> CommandCtx<'a> {
                     then(
                         app,
                         Ok(SaveOutcome::Conflict {
-                            save,
+                            save: Box::new(save),
                             bytes,
                             current,
                         }),

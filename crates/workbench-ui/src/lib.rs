@@ -802,11 +802,11 @@ impl Render for RootView {
                 let core_k = core.clone();
                 cx.listener(move |this: &mut RootView, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<RootView>| {
                     let ks = &ev.keystroke;
-                    if this.search.is_some() {
-                        if handle_command_search_key(this, &core_k, ks, cx) {
-                            cx.stop_propagation();
-                            return;
-                        }
+                    if this.search.is_some()
+                        && handle_command_search_key(this, &core_k, ks, cx)
+                    {
+                        cx.stop_propagation();
+                        return;
                     }
                     // The modeless command panel: Esc cancels the command,
                     // Ctrl/Cmd+Enter commits it when the form can commit.
@@ -1028,21 +1028,18 @@ fn handle_command_search_key(
             cx.notify();
             true
         }
-        _ if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
-            if ks.key.chars().count() == 1 {
-                let mut pushed = false;
-                if let Some(search) = this.search.as_mut() {
-                    search.query.push_str(&ks.key.to_lowercase());
-                    search.selected = 0;
-                    pushed = true;
-                }
-                if pushed {
-                    cx.notify();
-                }
-                pushed
-            } else {
-                false
-            }
+        _ if !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+            && ks.key.chars().count() == 1 =>
+        {
+            let Some(search) = this.search.as_mut() else {
+                return false;
+            };
+            search.query.push_str(&ks.key.to_lowercase());
+            search.selected = 0;
+            cx.notify();
+            true
         }
         _ => false,
     }
@@ -1139,7 +1136,7 @@ fn render_command_search(
         .flex_col()
         .items_center()
         .pt(px(96.0))
-        .bg(gpui::rgba(0x000000_30))
+        .bg(gpui::rgba(0x0000_0030))
         .on_click(cx.listener(
             |this: &mut RootView,
              _: &gpui::ClickEvent,
@@ -1499,7 +1496,16 @@ pub fn run(builder: workbench_core::WorkbenchAppBuilder, window_title: &str) -> 
                 component: component_assets::ComponentAssets::new(""),
             });
             let handle =
-                app.run_embedded(launch_app(core, title, smoke, fonts, gpu_requirements, dock, theme_name, window_icon));
+                app.run_embedded(launch_app(LaunchOptions {
+                    core,
+                    title,
+                    smoke,
+                    fonts,
+                    gpu_requirements,
+                    dock,
+                    theme_name,
+                    window_icon,
+                }));
             // The web platform's run returns at once and the handle keeps the app state alive;
             // it lives and dies with the page, so the handle is leaked on purpose.
             std::mem::forget(handle);
@@ -1514,16 +1520,16 @@ pub fn run(builder: workbench_core::WorkbenchAppBuilder, window_title: &str) -> 
             app: assets,
             component: component_assets::ComponentAssets::new(""),
         });
-        app.run(launch_app(
+        app.run(launch_app(LaunchOptions {
             core,
             title,
             smoke,
-            Vec::new(),
+            fonts: Vec::new(),
             gpu_requirements,
             dock,
             theme_name,
             window_icon,
-        ));
+        }));
         Ok(())
     }
 }
@@ -1553,9 +1559,8 @@ fn decode_window_icon(
     None
 }
 
-/// Builds the app launch closure: registers components, opens the main window, hooks up the task
-/// pump and font injection.
-fn launch_app(
+/// Everything the launch closure needs, kept in one place.
+struct LaunchOptions {
     core: SharedCore,
     title: SharedString,
     smoke: Option<f32>,
@@ -1564,8 +1569,22 @@ fn launch_app(
     dock: Option<gpui_component::dock::DockAreaState>,
     theme_name: String,
     window_icon: Option<WindowIcon>,
-) -> impl FnOnce(&mut App) {
+}
+
+/// Builds the app launch closure: registers components, opens the main window, hooks up the task
+/// pump and font injection.
+fn launch_app(options: LaunchOptions) -> impl FnOnce(&mut App) {
     move |cx: &mut App| {
+        let LaunchOptions {
+            core,
+            title,
+            smoke,
+            fonts,
+            gpu_requirements,
+            dock,
+            theme_name,
+            window_icon,
+        } = options;
         if !fonts.is_empty() {
             let _ = cx.text_system().add_fonts(fonts);
         }

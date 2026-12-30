@@ -146,7 +146,7 @@ fn render(
     let backdrop = backdrop
         .items_start()
         .pt(px(80.0))
-        .bg(gpui::rgba(0x000000_30))
+        .bg(gpui::rgba(0x0000_0030))
         .on_action(cx.listener({
             let core = core.clone();
             move |_, _: &Escape, _, cx| {

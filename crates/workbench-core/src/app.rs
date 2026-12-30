@@ -60,6 +60,9 @@ fn runnable_items<'a>(items: &'a [api::ToolbarItem], out: &mut Vec<&'a api::Tool
 /// Autosave and crash recovery. On the web the state store is localStorage
 /// with base64-encoded binary values, so autosave works there too; the
 /// clean-exit marker is best-effort because a closed tab may not run Drop.
+/// The product hook mapping an open document to its project scope key.
+pub type ProjectScope = Arc<dyn Fn(&api::Document) -> Option<String> + Send + Sync>;
+
 const AUTOSAVE: bool = true;
 /// Where autosaves live in the state store.
 pub(crate) const AUTOSAVE_DIR: &str = "autosave/";
@@ -99,7 +102,7 @@ pub struct AppRuntime {
     /// The layout's key in `state`.
     layout_key: String,
     /// Product hook mapping an open document to its project scope.
-    project_scope: Option<Arc<dyn Fn(&api::Document) -> Option<String> + Send + Sync>>,
+    project_scope: Option<ProjectScope>,
     /// The project scope whose layout is currently loaded (None: global).
     active_project_scope: Option<String>,
     /// The active document as of the last project-scope check.
@@ -115,7 +118,7 @@ pub struct AppRuntime {
     /// Seconds accumulated since the last design-lock refresh.
     lock_refresh_accum: f32,
     dispatch_depth: u32,
-    /// The shared async executor (phase 2: what Async commands run on).
+    /// The shared async executor for Async commands.
     executor: AsyncExecutor,
     shutdown: Arc<AtomicBool>,
     /// Command invocation history (queryable, for logs/automated tests/diagnostics,
@@ -145,7 +148,7 @@ pub(crate) struct FileDialogRequest {
     /// Default file name (save dialog); `None` for an open dialog.
     pub default_name: Option<String>,
     /// The follow-up run on the UI thread once the choice is in (`None` = cancelled).
-    pub action: Box<dyn FnOnce(&mut dyn api::AppServices, Option<api::Location>)>,
+    pub action: api::FileDialogAction,
 }
 
 impl AppRuntime {
@@ -319,9 +322,7 @@ impl AppRuntime {
                 let label = self.host.tr(&row.label).to_lowercase();
                 let id = row.id.to_lowercase();
                 let group = self.host.tr(&row.group).to_lowercase();
-                let score = if query.is_empty() {
-                    0
-                } else if label.contains(&query) {
+                let score = if query.is_empty() || label.contains(&query) {
                     0
                 } else if id.contains(&query) {
                     1
@@ -431,7 +432,7 @@ impl AppRuntime {
         ran
     }
 
-    // ---- Account sign-in (Phase 3: device flow) ----
+    // ---- Account sign-in ----
     // The login state machine lives on the ServiceHost (commands reach it via
     // ctx.host()); the runtime only drains phase updates each frame.
 
@@ -503,7 +504,7 @@ impl AppRuntime {
             changed |= self.drain_account_login();
         }
         changed |= self.pump_task_events();
-        // Autosave (phase 5: §18 production extensions)
+        // Autosave
         let interval = self
             .host
             .settings
@@ -1897,7 +1898,7 @@ pub struct WorkbenchAppBuilder {
     layout_path: Option<PathBuf>,
     /// Product hook: the project scope (a stable key) of a document, for
     /// per-project UI state. None = one global UI state.
-    project_scope: Option<Arc<dyn Fn(&api::Document) -> Option<String> + Send + Sync>>,
+    project_scope: Option<ProjectScope>,
     open_on_start: Vec<(String, bool)>,
     create_default_document: bool,
     /// A document file to open at startup (the file-association entry
@@ -2308,7 +2309,6 @@ impl WorkbenchAppBuilder {
         }
         platform_cmds::register(&mut registry, self.ribbon_collapse_enabled);
 
-        // Registry → runtime
         for def in std::mem::take(&mut registry.doc_types) {
             if let Err(e) = host.docs.register_type(def) {
                 host.log.error(e);
@@ -2353,7 +2353,6 @@ impl WorkbenchAppBuilder {
             host.ws
                 .set_work_modes(registry.work_modes.clone(), &registry.default_mode);
         }
-        // The default document type the product names (when there are several types)
         if let Some(id) = self.default_doc_type.clone() {
             host.ws.default_document_type = Some(id);
         }
@@ -2370,7 +2369,6 @@ impl WorkbenchAppBuilder {
             host.log.error(format!("[Plugins] Rejected {id}: {reason}"));
         }
 
-        // State store: layout + settings + autosaves (phase 5)
         let (state, layout_key) =
             crate::state::open(&self.product_id, self.layout_path.as_deref());
         let (settings, settings_err) = api::load_settings(state.clone(), SETTINGS);
@@ -2404,7 +2402,6 @@ impl WorkbenchAppBuilder {
                 host.settings.seed(&spec.key, default);
             }
         }
-        // Locale tables: registry (platform + plugins) → host localizer.
         for (locale, key, text) in std::mem::take(&mut registry.locale_entries) {
             host.localizer.add_table(&locale, [(key, text)]);
         }
@@ -2459,7 +2456,6 @@ impl WorkbenchAppBuilder {
             });
         }
 
-        // The shared async executor (what Async commands run on)
         let shutdown = Arc::new(AtomicBool::new(false));
         let executor = AsyncExecutor::new(2, shutdown.clone());
         let (io_done_tx, io_done_rx) = std::sync::mpsc::channel();
@@ -2509,7 +2505,6 @@ impl WorkbenchAppBuilder {
         }
         runtime.handle_crash_reports(self.crash_reporter.clone());
 
-        // Default document
         if self.create_default_document {
             // The product names its default type when it has more than one;
             // otherwise the only registered type is used.
@@ -2593,9 +2588,7 @@ mod tests {
             .expect("assembly failed")
     }
 
-    fn request(
-        action: Box<dyn FnOnce(&mut dyn api::AppServices, Option<api::Location>)>,
-    ) -> FileDialogRequest {
+    fn request(action: api::FileDialogAction) -> FileDialogRequest {
         FileDialogRequest {
             extensions: vec!["rcad".to_string()],
             default_name: None,

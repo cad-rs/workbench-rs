@@ -103,7 +103,7 @@ mod tests {
         });
         let session = session(product.clone());
         assert_eq!(session.refusal("export"), "needs Pro: export");
-        let _ = futures_lite::future::block_on(session.clone().refresh()).unwrap();
+        futures_lite::future::block_on(session.clone().refresh()).unwrap();
         assert_eq!(product.refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 

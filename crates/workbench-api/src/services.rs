@@ -428,6 +428,10 @@ impl ServiceHost {
 ///
 /// Implemented by the core's AppRuntime; CommandCtx / ViewCtx reach the platform through this
 /// trait, so command and view code only ever faces a stable API (design.md §15).
+/// The follow-up of a file dialog: runs on the UI thread with the pick.
+pub type FileDialogAction =
+    Box<dyn FnOnce(&mut dyn AppServices, Option<Location>)>;
+
 pub trait AppServices {
     /// The platform service aggregate.
     fn host(&mut self) -> &mut ServiceHost;
@@ -476,7 +480,7 @@ pub trait AppServices {
         &mut self,
         extensions: Vec<String>,
         default_name: Option<String>,
-        action: Box<dyn FnOnce(&mut dyn AppServices, Option<Location>)>,
+        action: FileDialogAction,
     );
     /// Close the file dialog in flight with the user's pick (`None`:
     /// cancelled) and run its action.

@@ -1339,7 +1339,7 @@ mod tests {
             panel_id: "example.panel.explorer".to_string(),
         };
         let visible = |core: &SharedCore| {
-            crate::lock(&core)
+            crate::lock(core)
                 .host
                 .ws
                 .panels

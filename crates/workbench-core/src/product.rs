@@ -82,7 +82,8 @@ mod tests {
         )
         .unwrap();
 
-        let (profile, found) = load_from_dirs(&[dir.clone()]).expect("profile loads");
+        let (profile, found) =
+            load_from_dirs(std::slice::from_ref(&dir)).expect("profile loads");
         assert_eq!(found, path);
         assert_eq!(profile.id, "com.acme.cad");
         assert_eq!(profile.name, "Acme CAD");

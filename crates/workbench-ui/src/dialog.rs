@@ -61,7 +61,7 @@ pub(crate) fn centered(
         .flex()
         .items_center()
         .justify_center()
-        .bg(gpui::rgba(0x000000_40))
+        .bg(gpui::rgba(0x0000_0040))
         .on_click(cx.listener(move |this: &mut RootView, _: &ClickEvent, _: &mut Window, cx| {
             close();
             this.repaint(cx);

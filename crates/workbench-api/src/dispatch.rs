@@ -11,9 +11,11 @@ use std::rc::Rc;
 
 use crate::command::{CommandArgs, CommandResult};
 
+/// The published command dispatcher a view element handler runs through.
+pub type Dispatcher = Rc<dyn Fn(&str, CommandArgs) -> CommandResult>;
+
 thread_local! {
-    static DISPATCH: RefCell<Option<Rc<dyn Fn(&str, CommandArgs) -> CommandResult>>> =
-        const { RefCell::new(None) };
+    static DISPATCH: RefCell<Option<Dispatcher>> = const { RefCell::new(None) };
 }
 
 /// Publish the dispatcher the view element handlers run through.
@@ -21,7 +23,7 @@ thread_local! {
 /// The frontend calls this once when it builds its runtime (a second publish
 /// replaces the previous one — multi-window frontends publish per runtime
 /// when each window's thread mounts its root view).
-pub fn publish_dispatcher(f: Rc<dyn Fn(&str, CommandArgs) -> CommandResult>) {
+pub fn publish_dispatcher(f: Dispatcher) {
     DISPATCH.with(|cell| *cell.borrow_mut() = Some(f));
 }
 

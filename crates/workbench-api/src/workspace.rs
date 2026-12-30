@@ -42,15 +42,6 @@ pub enum SplitDirection {
     Vertical,
 }
 
-impl SplitDirection {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SplitDirection::Horizontal => "horizontal",
-            SplitDirection::Vertical => "vertical",
-        }
-    }
-}
-
 // ---- Toolbar (RibbonBar: Tab → Group → Items, stable IDs + command binding + button kinds,
 // ribbon-bar.md §2.4/§6) ----
 
@@ -68,6 +59,9 @@ pub enum PlatformDialog {
     ProjectSwitch,
 }
 
+/// A follow-up action a send-capable closure runs on the UI thread.
+pub type SendAction = Box<dyn FnOnce(&mut dyn crate::services::AppServices) + Send>;
+
 /// A save refused because the file on disk changed since the document last
 /// read or wrote it. The dialog offers Overwrite, Save a Copy and Cancel.
 pub struct FileConflict {
@@ -81,7 +75,7 @@ pub struct FileConflict {
     pub expected: Option<crate::storage::FileStamp>,
     /// What the caller wanted to do after the save (a close flow's next
     /// document, for one). Run after Overwrite or Save a Copy succeeds.
-    pub then: Option<Box<dyn FnOnce(&mut dyn crate::services::AppServices) + Send>>,
+    pub then: Option<SendAction>,
 }
 
 /// Ribbon item kind (ribbon-bar.md §2.4). Defaults (`Default` and serde) to
@@ -1363,7 +1357,13 @@ impl WorkspaceState {
     /// missing entries keep their default state.
     pub fn apply_layout(&mut self, file: &LayoutFile) -> Vec<String> {
         let mut skipped = Vec::new();
-        // Panels
+        self.apply_panels(file, &mut skipped);
+        self.apply_tabs(file, &mut skipped);
+        self.apply_modes(file, &mut skipped);
+        skipped
+    }
+
+    fn apply_panels(&mut self, file: &LayoutFile, skipped: &mut Vec<String>) {
         for sp in &file.panels {
             if let Some(slot) = self.panels.iter_mut().find(|p| p.id.0 == sp.id) {
                 slot.area = sp.area;
@@ -1374,14 +1374,14 @@ impl WorkspaceState {
                 skipped.push(format!("Panel `{}` is not registered; skipped", sp.id));
             }
         }
-        // Active panel of each area
         for (area, pid) in &file.area_active {
             if self.panels.iter().any(|p| &p.id.0 == pid && p.area == *area) {
                 self.area_active.insert(*area, PanelId::new(pid.clone()));
             }
         }
-        // Central tabs
-        let saved_active = file.active_tab;
+    }
+
+    fn apply_tabs(&mut self, file: &LayoutFile, skipped: &mut Vec<String>) {
         self.tabs.clear();
         self.tab_states.clear();
         self.split = file.split;
@@ -1421,9 +1421,10 @@ impl WorkspaceState {
                 tab.group = 0;
             }
         }
-        self.active_tab = saved_active.min(self.tabs.len().saturating_sub(1));
-        // A mode the product no longer has (renamed, or from another product)
-        // keeps the current one, like an unregistered panel or tab.
+        self.active_tab = file.active_tab.min(self.tabs.len().saturating_sub(1));
+    }
+
+    fn apply_modes(&mut self, file: &LayoutFile, skipped: &mut Vec<String>) {
         if self.work_modes.is_empty() || self.work_modes.contains(&file.work_mode) {
             self.work_mode = file.work_mode.clone();
         } else {
@@ -1432,10 +1433,7 @@ impl WorkspaceState {
                 file.work_mode, self.work_mode
             ));
         }
-        // Restore the ribbon collapse state (defaults to expanded when absent).
         self.ribbon_collapsed = file.ribbon_collapsed.unwrap_or(false);
-        // Active Ribbon tab: an unregistered tab falls back to the first tab (§6.5: stale entries
-        // are diagnosable)
         match &file.ribbon_active_tab {
             Some(id) if self.ribbon.iter().any(|t| t.id.0 == *id) => {
                 self.active_ribbon_tab = id.clone();
@@ -1448,7 +1446,6 @@ impl WorkspaceState {
             }
             _ => {}
         }
-        skipped
     }
 }
 

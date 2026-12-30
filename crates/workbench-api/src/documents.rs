@@ -38,6 +38,10 @@ where
 /// Document serialize function (supplied by the domain module; a failure returns a
 /// user-readable error).
 pub type DocumentSerializeFn = fn(&dyn DocumentContent) -> Result<Vec<u8>, String>;
+/// After a successful save: content, its file, and the bytes written.
+pub type SaveHook = fn(&mut dyn DocumentContent, &Location, &[u8]);
+/// After a file is decoded: content and the location it was opened from.
+pub type OpenHook = fn(&mut dyn DocumentContent, &Location);
 /// A document type's stable identity (a container UUID, a domain key). None
 /// means the type has no identity that survives a rename.
 pub type StableIdFn = fn(&dyn DocumentContent) -> Option<String>;
@@ -152,12 +156,12 @@ pub struct DocumentTypeDef {
     /// Called after a successful save with the content, the file it now
     /// lives at, and the bytes written. The domain may record a version in
     /// a project's local store. None = nothing to record.
-    pub on_saved: Option<fn(&mut dyn DocumentContent, &Location, &[u8])>,
+    pub on_saved: Option<SaveHook>,
     /// Called after a file is decoded and before the document is added, with
     /// the location it was opened from. The domain can attach runtime state
     /// that the bytes do not carry (a relative-link anchor directory).
     /// None = nothing to attach.
-    pub on_open: Option<fn(&mut dyn DocumentContent, &Location)>,
+    pub on_open: Option<OpenHook>,
     /// The plugin this document type was contributed by, if any.
     pub source: Option<String>,
 }
@@ -1031,7 +1035,7 @@ pub enum SaveOutcome {
     /// or cancel.
     Conflict {
         /// The save that was refused.
-        save: PendingSave,
+        save: Box<PendingSave>,
         /// The bytes that were about to be written.
         bytes: Vec<u8>,
         /// The file's current stamp.

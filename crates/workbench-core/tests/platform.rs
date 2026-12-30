@@ -653,18 +653,16 @@ fn a_command_sink_takes_its_document_and_hands_the_rest_back() {
     a.host.set_command_sink(Some(Box::new(sink)));
     assert!(a.host.has_command_sink());
 
-    assert_eq!(
+    assert!(
         a.host
             .apply_document_command(mine, "edit", Box::new("cmd".to_string()))
-            .expect("the sink takes its document"),
-        true
+            .expect("the sink takes its document")
     );
     assert_eq!(applied.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        a.host
+    assert!(
+        !a.host
             .apply_document_command(other, "edit", Box::new("cmd".to_string()))
             .expect("another document falls back"),
-        false,
         "the sink does not own that document"
     );
     assert_eq!(applied.load(Ordering::SeqCst), 1, "the other document was not sunk");
@@ -684,12 +682,10 @@ fn a_command_sink_takes_its_document_and_hands_the_rest_back() {
     // Clearing is how `leave` stops the take-over.
     a.host.set_command_sink(None);
     assert!(!a.host.has_command_sink());
-    assert_eq!(
-        a.host
-            .apply_document_command(mine, "edit", Box::new("cmd".to_string()))
-            .expect("no sink"),
-        false
-    );
+    assert!(!a
+        .host
+        .apply_document_command(mine, "edit", Box::new("cmd".to_string()))
+        .expect("no sink"));
 }
 
 /// Undo / redo go through the sink when it handles them, fall back to the

@@ -1,5 +1,5 @@
 //! OAuth 2.0 device-flow client ([RFC 8628]) — the platform's reference
-//! [`AccountService`](api::AccountService) implementation (Phase 3).
+//! [`AccountService`](api::AccountService) implementation.
 //!
 //! IdP-agnostic by construction: all deployment-specific input is an issuer
 //! URL and a client id. Endpoints come from OIDC discovery

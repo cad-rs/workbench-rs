@@ -376,7 +376,7 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
         ),
     );
 
-    // ---- Document lifecycle commands ----    // New document
+    // Document lifecycle commands.
     registry.register_command(
         CommandDef::sync(NEW_DOCUMENT, "New Document", |ctx: &mut CommandCtx, args: &CommandArgs| {
             // `type` names a specific document type (the welcome page offers one
@@ -1283,7 +1283,7 @@ fn save_document_then(
             }) => {
                 app.host().ws.dialog = Some(api::PlatformDialog::FileChanged);
                 app.host().ws.file_conflict = Some(api::FileConflict {
-                    save,
+                    save: *save,
                     bytes,
                     current,
                     expected,

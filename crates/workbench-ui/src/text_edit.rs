@@ -314,7 +314,7 @@ pub(crate) fn overlay_shell(
     let overlay = backdrop
         .items_start()
         .pt(px(120.0))
-        .bg(gpui::rgba(0x000000_30))
+        .bg(gpui::rgba(0x0000_0030))
         // Escape propagates out of the Input; catch it here (and only here:
         // the backdrop click covers the pointer case).
         .on_action(cx.listener(
