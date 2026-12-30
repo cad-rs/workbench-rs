@@ -7,7 +7,9 @@
 
 use std::borrow::Cow;
 
-use crate::ids::{DocumentId, DocumentTypeId};
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{DocumentId, DocumentTypeId, ViewTypeId};
 use crate::storage::Location;
 
 /// Domain document content. Through a blanket impl, every `Clone + Send + Sync + 'static` type
@@ -208,6 +210,132 @@ pub struct ViewRef {
     pub document: Option<DocumentRef>,
     pub view: crate::ids::ViewTypeId,
     pub state: Option<serde_json::Value>,
+}
+
+/// The serialized form of a [`ViewRef`]: stable identity, file, view type and
+/// opaque state. The runtime `Location` is split into provider/key.
+#[derive(Serialize, Deserialize)]
+struct ViewRefFile {
+    #[serde(default)]
+    stable_id: Option<String>,
+    #[serde(default)]
+    doc_type: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    key: String,
+    view: String,
+    #[serde(default)]
+    state: Option<serde_json::Value>,
+}
+
+impl ViewRef {
+    /// Encode as `<scheme>://view/<percent-encoded payload>`.
+    pub fn encode(&self, scheme: &str) -> Result<String, String> {
+        let location = self.document.as_ref().and_then(|doc| doc.location.as_ref());
+        let file = ViewRefFile {
+            stable_id: self.document.as_ref().and_then(|doc| doc.stable_id.clone()),
+            doc_type: self
+                .document
+                .as_ref()
+                .map(|doc| doc.type_id.0.clone())
+                .unwrap_or_default(),
+            title: self
+                .document
+                .as_ref()
+                .map(|doc| doc.title.clone())
+                .unwrap_or_default(),
+            provider: location.map(|l| l.provider.clone()).unwrap_or_default(),
+            key: location.map(|l| l.key.clone()).unwrap_or_default(),
+            view: self.view.0.clone(),
+            state: self.state.clone(),
+        };
+        let json = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        Ok(format!("{scheme}://view/{}", percent_encode(&json)))
+    }
+
+    /// Decode a link produced by [`Self::encode`]; returns the scheme and the
+    /// referenced view.
+    pub fn decode(link: &str) -> Result<(String, ViewRef), String> {
+        let (scheme, rest) = link
+            .split_once("://")
+            .ok_or_else(|| "not a view link: missing scheme".to_string())?;
+        let payload = rest
+            .strip_prefix("view/")
+            .ok_or_else(|| "not a view link: expected /view/".to_string())?;
+        let bytes = percent_decode(payload)?;
+        let file: ViewRefFile =
+            serde_json::from_slice(&bytes).map_err(|e| format!("invalid view link: {e}"))?;
+        let location = if file.provider.is_empty() || file.key.is_empty() {
+            None
+        } else {
+            Some(Location::new(file.provider, file.key))
+        };
+        let has_document = file.stable_id.is_some()
+            || !file.doc_type.is_empty()
+            || location.is_some();
+        let document = has_document.then(|| DocumentRef {
+            stable_id: file.stable_id,
+            type_id: DocumentTypeId::new(file.doc_type),
+            title: file.title,
+            location,
+        });
+        Ok((
+            scheme.to_string(),
+            ViewRef {
+                document,
+                view: ViewTypeId::new(file.view),
+                state: file.state,
+            },
+        ))
+    }
+}
+
+fn percent_encode(input: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &byte in input {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn percent_decode(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return Err("invalid view link: truncated escape".to_string());
+            }
+            let high = hex_value(bytes[index + 1])?;
+            let low = hex_value(bytes[index + 2])?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn hex_value(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err("invalid view link: bad escape".to_string()),
+    }
 }
 
 /// One open document.
@@ -1056,6 +1184,37 @@ mod tests {
             docs.get(id).unwrap().stable_id.as_deref(),
             Some("stable-1")
         );
+    }
+
+    #[test]
+    fn a_view_ref_encodes_and_decodes() {
+        let view_ref = ViewRef {
+            document: Some(DocumentRef {
+                stable_id: Some("doc-1".to_string()),
+                type_id: DocumentTypeId::new("rcad.model"),
+                title: "支架".to_string(),
+                location: Some(Location::new("local", "/tmp/a.rcad")),
+            }),
+            view: ViewTypeId::new("rcad.view3d"),
+            state: Some(serde_json::json!({ "camera": [1.0, 2.0, 3.0] })),
+        };
+        let link = view_ref.encode("creator").expect("encode");
+        assert!(link.starts_with("creator://view/"), "{link}");
+        let (scheme, decoded) = ViewRef::decode(&link).expect("decode");
+        assert_eq!(scheme, "creator");
+        assert_eq!(decoded.view, view_ref.view);
+        let document = decoded.document.expect("document");
+        assert_eq!(document.stable_id.as_deref(), Some("doc-1"));
+        assert_eq!(document.title, "支架");
+        assert_eq!(document.location.expect("location").key, "/tmp/a.rcad");
+        assert_eq!(decoded.state, view_ref.state);
+    }
+
+    #[test]
+    fn a_bad_view_link_is_rejected() {
+        assert!(ViewRef::decode("creator://nope/").is_err());
+        assert!(ViewRef::decode("not-a-link").is_err());
+        assert!(ViewRef::decode("creator://view/%ZZ").is_err());
     }
 
     #[test]
