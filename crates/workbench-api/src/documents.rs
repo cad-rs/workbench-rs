@@ -455,6 +455,18 @@ impl DocumentService {
         self.docs.iter_mut().find(|d| d.id == id)
     }
 
+    /// Close a document, dropping its content and history. The caller is
+    /// responsible for saving or refusing dirty documents. When the active
+    /// document closes, the newest remaining one becomes active.
+    pub fn close(&mut self, id: DocumentId) -> Option<Document> {
+        let index = self.docs.iter().position(|doc| doc.id == id)?;
+        let closed = self.docs.remove(index);
+        if self.active == Some(id) {
+            self.active = self.docs.last().map(|doc| doc.id);
+        }
+        Some(closed)
+    }
+
     pub fn docs(&self) -> impl Iterator<Item = &Document> {
         self.docs.iter()
     }
@@ -1412,5 +1424,19 @@ mod tests {
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_a_document_removes_it_and_moves_the_active_one() {
+        let (mut docs, first) = service();
+        docs.set_active(Some(first));
+        let second = docs
+            .create(&DocumentTypeId::new("test.text"), "second")
+            .unwrap();
+        docs.set_active(Some(first));
+        let closed = docs.close(first).expect("close");
+        assert_eq!(closed.id, first);
+        assert!(docs.get(first).is_none());
+        assert_eq!(docs.active_id(), Some(second));
     }
 }

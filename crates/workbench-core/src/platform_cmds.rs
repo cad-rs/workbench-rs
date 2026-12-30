@@ -27,6 +27,7 @@ pub const UNDO: &str = "app.undo";
 pub const REDO: &str = "app.redo";
 pub const CLOSE_ACTIVE_VIEW: &str = "app.close_active_view";
 pub const OPEN_DOCUMENT_TAB: &str = "app.open_document_tab";
+pub const CLOSE_DOCUMENT: &str = "app.close_document";
 pub const NEXT_TAB: &str = "app.next_tab";
 pub const PREV_TAB: &str = "app.prev_tab";
 pub const RENAME_ACTIVE_TAB: &str = "app.rename_active_tab";
@@ -694,6 +695,46 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
                         Err(e) => CommandResult::failed(e),
                     },
                     None => CommandResult::done_with("Activated document (no default view)"),
+                }
+            },
+        ),
+    );
+
+    // Close a document, refusing dirty work. Bound tabs close with it.
+    registry.register_command(
+        CommandDef::sync(
+            CLOSE_DOCUMENT,
+            "Close Document",
+            |ctx: &mut CommandCtx, args: &CommandArgs| {
+                let Some(document_id) = args
+                    .get("id")
+                    .and_then(|raw| raw.parse::<u64>().ok())
+                    .map(api::DocumentId)
+                else {
+                    return CommandResult::failed("Missing or invalid document id");
+                };
+                let Some(document) = ctx.host().docs.get(document_id) else {
+                    return CommandResult::failed("No such document");
+                };
+                if document.dirty {
+                    return CommandResult::failed(format!(
+                        "Document \"{}\" has unsaved changes; save it first",
+                        document.title
+                    ));
+                }
+                let title = document.title.clone();
+                while let Some(index) = ctx
+                    .host()
+                    .ws
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.document == Some(document_id))
+                {
+                    ctx.host().ws.close_tab(index);
+                }
+                match ctx.host().docs.close(document_id) {
+                    Some(_) => CommandResult::done_with(format!("Closed document \"{title}\"")),
+                    None => CommandResult::failed("No such document"),
                 }
             },
         ),

@@ -255,6 +255,7 @@ impl wb::ViewInstance for DocumentsPanel {
                 let label = format!("{title}{}", if dirty { " •" } else { "" });
                 div()
                     .id(gpui::SharedString::from(format!("doc-panel-{id}")))
+                    .relative()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -262,6 +263,27 @@ impl wb::ViewInstance for DocumentsPanel {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|style| style.bg(gpui::rgb(0x33363F)))
+                    .child(
+                        div()
+                            .absolute()
+                            .right_1()
+                            .top_1()
+                            .px_1()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(col(Color::GRAY))
+                            .child("×")
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                move |_ev, _window, cx| {
+                                    cx.stop_propagation();
+                                    let _ = wb::dispatch(
+                                        "app.close_document",
+                                        wb::CommandArgs::new().with("id", id.to_string()),
+                                    );
+                                },
+                            ),
+                    )
                     .child(
                         div()
                             .text_size(px(12.))
