@@ -98,6 +98,8 @@ pub struct AppRuntime {
     state: Arc<dyn api::StateStore>,
     /// The layout's key in `state`.
     layout_key: String,
+    /// Product hook mapping an open document to its project scope.
+    project_scope: Option<Arc<dyn Fn(&api::Document) -> Option<String> + Send + Sync>>,
     /// The layout as last loaded or saved, so an unchanged one isn't rewritten.
     saved_layout: Option<String>,
     /// None when the product limits nothing.
@@ -1268,6 +1270,18 @@ impl AppRuntime {
         file.ui = Some(ui);
         file.dock = dock;
         let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
+        // Keep a per-project layout alongside the global one: the project
+        // layout is what a restart of that project restores.
+        let scope = self
+            .project_scope
+            .as_ref()
+            .and_then(|scope| self.host.docs.active().and_then(|doc| scope(doc)));
+        if let Some(scope) = scope.as_deref() {
+            let _ = self.state.write("ui/last_project", scope.as_bytes());
+            let _ = self
+                .state
+                .write(&format!("projects/{scope}/layout.json"), json.as_bytes());
+        }
         if self.saved_layout.as_deref() == Some(json.as_str()) {
             return Ok(false);
         }
@@ -1282,7 +1296,19 @@ impl AppRuntime {
     /// private part for the adapter to restore. Unregistered panels/views are skipped with a
     /// diagnostic (acceptance #9).
     pub fn load_layout(&mut self) -> Option<RestoredLayout> {
-        let text = String::from_utf8(self.state.read(&self.layout_key)?).ok()?;
+        // The last opened project's layout wins; the global one is the
+        // fallback (first launch, or a product without project scopes).
+        let project_text = self
+            .state
+            .read("ui/last_project")
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|scope| self.state.read(&format!("projects/{scope}/layout.json")))
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let text = project_text.or_else(|| {
+            self.state
+                .read(&self.layout_key)
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+        })?;
         let file: api::LayoutFile = match serde_json::from_str(&text) {
             Ok(f) => f,
             Err(e) => {
@@ -1712,6 +1738,9 @@ pub struct WorkbenchAppBuilder {
     default_mode: String,
     work_modes: Vec<String>,
     layout_path: Option<PathBuf>,
+    /// Product hook: the project scope (a stable key) of a document, for
+    /// per-project UI state. None = one global UI state.
+    project_scope: Option<Arc<dyn Fn(&api::Document) -> Option<String> + Send + Sync>>,
     open_on_start: Vec<(String, bool)>,
     create_default_document: bool,
     /// A document file to open at startup (the file-association entry
@@ -1785,6 +1814,7 @@ impl WorkbenchAppBuilder {
             default_mode: "General".to_string(),
             work_modes: vec!["General".to_string()],
             layout_path: None,
+            project_scope: None,
             open_on_start: Vec::new(),
             create_default_document: false,
             open_file_on_start: None,
@@ -1943,6 +1973,17 @@ impl WorkbenchAppBuilder {
     /// the file name.
     pub fn with_layout_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.layout_path = Some(path.into());
+        self
+    }
+
+    /// Supply the product's project-scope hook: given an open document,
+    /// returns a stable project key (None = no project). The platform then
+    /// keeps a separate UI state (`projects/<key>/layout.json`) per project.
+    pub fn with_project_scope(
+        mut self,
+        scope: impl Fn(&api::Document) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.project_scope = Some(Arc::new(scope));
         self
     }
 
@@ -2282,6 +2323,7 @@ impl WorkbenchAppBuilder {
             snapshot: CtxSnapshot::default(),
             state,
             layout_key,
+            project_scope: self.project_scope.clone(),
             saved_layout: None,
             autosave_accum: 0.0,
             lock_refresh_accum: 0.0,
@@ -2344,7 +2386,14 @@ impl WorkbenchAppBuilder {
 
         // Initial views (when a layout file exists the adapter restores the layout, and no
         // initial views are added on top)
-        if runtime.state.read(&runtime.layout_key).is_none() {
+        let has_layout = runtime.state.read(&runtime.layout_key).is_some()
+            || runtime
+                .state
+                .read("ui/last_project")
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|scope| runtime.state.read(&format!("projects/{scope}/layout.json")))
+                .is_some();
+        if !has_layout {
             for (vt, bind) in &self.open_on_start {
                 if let Err(e) = api::AppServices::open_view(&mut runtime, vt, *bind) {
                     runtime.host.log.warn(format!("Failed to open initial view {vt}: {e}"));
