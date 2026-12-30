@@ -488,6 +488,10 @@ pub(crate) struct ShellSnapshot {
     /// Open central tabs, in tab order.
     pub tabs: Vec<u64>,
     pub active_tab: Option<u64>,
+    /// The central split direction and the two groups' tabs (v1: two groups).
+    pub split: Option<wb::SplitDirection>,
+    pub left_tabs: Vec<u64>,
+    pub right_tabs: Vec<u64>,
 }
 
 // ---- Synchronizer ----
@@ -500,6 +504,7 @@ struct ShellStructure {
     right: Vec<String>,
     bottom: Vec<String>,
     center: Vec<u64>,
+    center_split: Option<wb::SplitDirection>,
 }
 
 impl ShellStructure {
@@ -912,32 +917,59 @@ impl DockShell {
 
         let active = shown_tab(&snap.tabs, snap.active_tab);
         let mirrored = self.ctx.mirror.borrow().center;
-        if !(fresh || self.structure.center != snap.tabs || mirrored != active) {
+        if !(fresh
+            || self.structure.center != snap.tabs
+            || self.structure.center_split != snap.split
+            || mirrored != active)
+        {
             return;
         }
 
-        let mut layout = DockLayout::tabs();
-        let mut active_ix = 0usize;
-        if snap.tabs.is_empty() {
+        let layout = if snap.tabs.is_empty() {
             // No tab open: keep the pre-dock front end's placeholder.
             let entity = self.empty_panel(live, cx);
-            layout = layout.panel_view(panel_handle(entity), cx);
-        } else {
-            for (ix, instance_id) in snap.tabs.iter().enumerate() {
-                if Some(*instance_id) == active {
-                    active_ix = ix;
+            DockLayout::tabs().panel_view(panel_handle(entity), cx)
+        } else if let Some(direction) = snap.split {
+            let left = self.center_group(&snap.left_tabs, active, live, cx);
+            let right = self.center_group(&snap.right_tabs, active, live, cx);
+            match direction {
+                wb::SplitDirection::Horizontal => {
+                    DockLayout::h_split().child(left, None).child(right, None)
                 }
-                let entity = self.panel_for_tab(*instance_id, live, cx);
-                layout = layout.panel_view(panel_handle(entity), cx);
+                wb::SplitDirection::Vertical => {
+                    DockLayout::v_split().child(left, None).child(right, None)
+                }
             }
-        }
-        let layout = layout.active_index(active_ix);
+        } else {
+            self.center_group(&snap.tabs, active, live, cx)
+        };
         let area_entity = self.area.clone();
         with_removal_suppressed(&self.ctx.mirror, || {
             area_entity.update(cx, |a, cx| a.set_center(layout, window, cx));
         });
         self.structure.center = snap.tabs.clone();
+        self.structure.center_split = snap.split;
         self.ctx.mirror.borrow_mut().center = active;
+    }
+
+    /// A tab group's layout: its tabs in order, the active one selected.
+    fn center_group(
+        &mut self,
+        ids: &[u64],
+        active: Option<u64>,
+        live: &mut HashSet<&'static str>,
+        cx: &mut App,
+    ) -> DockLayout {
+        let mut layout = DockLayout::tabs();
+        let mut active_ix = 0usize;
+        for (ix, instance_id) in ids.iter().enumerate() {
+            if Some(*instance_id) == active {
+                active_ix = ix;
+            }
+            let entity = self.panel_for_tab(*instance_id, live, cx);
+            layout = layout.panel_view(panel_handle(entity), cx);
+        }
+        layout.active_index(active_ix)
     }
 
     /// The dock panel registered under `name`, created on first sight.
@@ -1077,6 +1109,7 @@ mod tests {
             bottom: area(&[], None, 0.0),
             tabs: vec![7, 9],
             active_tab: Some(7),
+            ..Default::default()
         };
 
         let live = live_names(&snap);
@@ -1443,6 +1476,7 @@ mod tests {
             bottom: area(&["output"], Some("output"), 170.0),
             tabs: vec![1, 2],
             active_tab: Some(2),
+            ..Default::default()
         };
         assert_eq!(snap.left.panels.len(), 1);
         assert_eq!(snap.right.panels.len(), 2);

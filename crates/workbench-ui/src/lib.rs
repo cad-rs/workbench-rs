@@ -592,6 +592,23 @@ impl Render for RootView {
                     .map(|t| t.instance_id.0)
                     .collect(),
                 active_tab: core.host.ws.active_tab().map(|t| t.instance_id.0),
+                split: core.host.ws.split,
+                left_tabs: core
+                    .host
+                    .ws
+                    .tabs
+                    .iter()
+                    .filter(|t| t.group == 0)
+                    .map(|t| t.instance_id.0)
+                    .collect(),
+                right_tabs: core
+                    .host
+                    .ws
+                    .tabs
+                    .iter()
+                    .filter(|t| t.group == 1)
+                    .map(|t| t.instance_id.0)
+                    .collect(),
             };
             let snap = core.snapshot().clone();
             let (running, last_task) = core.host.tasks.summary();
@@ -1794,6 +1811,7 @@ mod tests {
                     .map(|t| t.instance_id.0)
                     .collect(),
                 active_tab: core.host.ws.active_tab().map(|t| t.instance_id.0),
+                ..Default::default()
             }
         };
 

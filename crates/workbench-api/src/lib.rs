@@ -100,6 +100,6 @@ pub use workspace::AccountPhase;
 pub use workspace::{
     DockArea, FileConflict, ItemSize, LayoutFile, PanelDef, PanelSlot, PlatformDialog,
     RibbonItemKind, RibbonTab,
-    SavedPanel, SavedTab, TabSlot, TextEdit, ToolbarGroup, ToolbarItem, ViewDef, ViewFactory,
-    WorkspaceState, LAYOUT_VERSION,
+    SavedPanel, SavedTab, SplitDirection, TabSlot, TextEdit, ToolbarGroup, ToolbarItem, ViewDef,
+    ViewFactory, WorkspaceState, LAYOUT_VERSION,
 };

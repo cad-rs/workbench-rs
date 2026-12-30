@@ -33,6 +33,24 @@ impl DockArea {
     }
 }
 
+/// The direction of a central-area split (v1: two tab groups).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SplitDirection {
+    /// Left and right groups.
+    Horizontal,
+    /// Top and bottom groups.
+    Vertical,
+}
+
+impl SplitDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SplitDirection::Horizontal => "horizontal",
+            SplitDirection::Vertical => "vertical",
+        }
+    }
+}
+
 // ---- Toolbar (RibbonBar: Tab → Group → Items, stable IDs + command binding + button kinds,
 // ribbon-bar.md §2.4/§6) ----
 
@@ -393,6 +411,8 @@ pub struct TabSlot {
     /// Script path copied from the [`ViewDef`] when the tab was opened; `Some`
     /// means the frontend mounts the script instead of a Rust instance.
     pub script: Option<String>,
+    /// The central split group (0/1; v1 has at most two).
+    pub group: u8,
     /// The bound document (document views).
     pub document: Option<DocumentId>,
     /// A document to reopen after the layout is restored. Set while the tab
@@ -498,6 +518,9 @@ impl SavedDocument {
 pub struct SavedTab {
     pub type_id: String,
     pub title: String,
+    /// The central split group (0/1).
+    #[serde(default)]
+    pub group: u8,
     /// The document the tab was bound to; the platform reopens it on restore.
     #[serde(default)]
     pub document: Option<SavedDocument>,
@@ -519,6 +542,9 @@ pub struct LayoutFile {
     pub active_tab: usize,
     pub panels: Vec<SavedPanel>,
     pub tabs: Vec<SavedTab>,
+    /// The central area's split direction; None = one tab group.
+    #[serde(default)]
+    pub split: Option<SplitDirection>,
     /// The active panel ID of each dock area.
     pub area_active: Vec<(DockArea, String)>,
     /// The active Ribbon tab (stable ID; old layout files without this field fall back to the
@@ -689,6 +715,8 @@ pub struct WorkspaceState {
     pub panels: Vec<PanelSlot>,
     pub tabs: Vec<TabSlot>,
     pub active_tab: usize,
+    /// The central area's split; `None` = one tab group.
+    pub split: Option<SplitDirection>,
     /// Per-tab view state the frontend published through
     /// [`ViewInstance::save_state`]; written into the layout for the tab.
     pub tab_states: HashMap<TabInstanceId, serde_json::Value>,
@@ -734,6 +762,7 @@ impl WorkspaceState {
             panels: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
+            split: None,
             tab_states: HashMap::new(),
             work_mode: default_mode.into(),
             work_modes: Vec::new(),
@@ -951,6 +980,7 @@ impl WorkspaceState {
             title,
             icon: def.icon.clone(),
             script: def.script.clone(),
+            group: 0,
             document: bind_document,
             restore: None,
             pending_state: None,
@@ -963,13 +993,14 @@ impl WorkspaceState {
     /// document, with an independent view instance (its own camera/display
     /// state). Returns the new tab's instance id.
     pub fn duplicate_tab(&mut self, instance_id: TabInstanceId) -> Option<TabInstanceId> {
-        let (type_id, title, icon, script, document, restore) = {
+        let (type_id, title, icon, script, group, document, restore) = {
             let source = self.tabs.iter().find(|t| t.instance_id == instance_id)?;
             (
                 source.type_id.clone(),
                 format!("{}（副本）", source.title),
                 source.icon.clone(),
                 source.script.clone(),
+                source.group,
                 source.document,
                 source.restore.clone(),
             )
@@ -984,6 +1015,7 @@ impl WorkspaceState {
             title,
             icon,
             script,
+            group,
             document,
             restore,
             pending_state,
@@ -992,12 +1024,47 @@ impl WorkspaceState {
         Some(new_id)
     }
 
+    /// Split the central area into two groups, moving a duplicate of the
+    /// active tab into the new group. v1 supports one split.
+    pub fn split_active_tab(
+        &mut self,
+        direction: SplitDirection,
+    ) -> Result<TabInstanceId, String> {
+        if self.split.is_some() {
+            return Err("v1 supports a single split".to_string());
+        }
+        let Some(id) = self.active_tab().map(|tab| tab.instance_id) else {
+            return Err("No active tab to split".to_string());
+        };
+        let new_id = self
+            .duplicate_tab(id)
+            .ok_or("Could not duplicate the active tab")?;
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.instance_id == new_id)
+        {
+            tab.group = 1;
+        }
+        self.split = Some(direction);
+        Ok(new_id)
+    }
+
     pub fn close_tab(&mut self, index: usize) -> Option<TabSlot> {
         if index >= self.tabs.len() {
             return None;
         }
         let removed = self.tabs.remove(index);
         self.tab_states.remove(&removed.instance_id);
+        if self.split.is_some()
+            && (!self.tabs.iter().any(|tab| tab.group == 0)
+                || !self.tabs.iter().any(|tab| tab.group == 1))
+        {
+            self.split = None;
+            for tab in &mut self.tabs {
+                tab.group = 0;
+            }
+        }
         if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len().saturating_sub(1);
         }
@@ -1246,12 +1313,14 @@ impl WorkspaceState {
                 .map(|t| SavedTab {
                     type_id: t.type_id.0.clone(),
                     title: t.title.clone(),
+                    group: t.group,
                     // `AppRuntime::save_layout` fills the document reference
                     // from the document service; the model alone has no file.
                     document: None,
                     view_state: self.tab_states.get(&t.instance_id).cloned(),
                 })
                 .collect(),
+            split: self.split,
             area_active: self
                 .area_active
                 .iter()
@@ -1290,6 +1359,7 @@ impl WorkspaceState {
         let saved_active = file.active_tab;
         self.tabs.clear();
         self.tab_states.clear();
+        self.split = file.split;
         self.active_tab = 0;
         for st in &file.tabs {
             match self.view_defs.get(st.type_id.as_str()) {
@@ -1302,6 +1372,7 @@ impl WorkspaceState {
                         title: st.title.clone(),
                         icon: def.icon.clone(),
                         script: def.script.clone(),
+                        group: st.group,
                         document: None,
                         // The platform reopens the file off the UI thread and
                         // binds it to this tab; `restore` is the pending link.
@@ -1313,6 +1384,15 @@ impl WorkspaceState {
                     "View type `{}` is not registered; skipped",
                     st.type_id
                 )),
+            }
+        }
+        if self.split.is_some()
+            && (!self.tabs.iter().any(|tab| tab.group == 0)
+                || !self.tabs.iter().any(|tab| tab.group == 1))
+        {
+            self.split = None;
+            for tab in &mut self.tabs {
+                tab.group = 0;
             }
         }
         self.active_tab = saved_active.min(self.tabs.len().saturating_sub(1));
@@ -1444,6 +1524,74 @@ mod tests {
         let duplicated = ws.tabs.iter().find(|t| t.instance_id == copy).expect("copy");
         assert_eq!(duplicated.document, original.document);
         assert_eq!(duplicated.type_id, original.type_id);
+    }
+
+    #[test]
+    fn splitting_the_center_moves_a_copy_into_the_second_group() {
+        let mut ws = WorkspaceState::new("design");
+        let def = ViewDef::new("rcad.view3d", "3D", true, || {
+            struct Stub;
+            impl super::ViewInstance for Stub {
+                fn type_id(&self) -> super::ViewTypeId {
+                    super::ViewTypeId::new("rcad.view3d")
+                }
+                fn title(&self) -> String {
+                    "3D".to_string()
+                }
+            }
+            Box::new(Stub)
+        })
+        .document_tabs(true);
+        ws.register_view(def).expect("register view");
+        let first = ws
+            .open_view(
+                &super::ViewTypeId::new("rcad.view3d"),
+                Some(super::DocumentId(1)),
+                None,
+            )
+            .expect("open");
+        let second = ws
+            .split_active_tab(super::SplitDirection::Horizontal)
+            .expect("split");
+        assert_eq!(ws.tabs.len(), 2);
+        assert_eq!(ws.split, Some(super::SplitDirection::Horizontal));
+        assert_eq!(
+            ws.tabs
+                .iter()
+                .find(|t| t.instance_id == first)
+                .expect("first")
+                .group,
+            0
+        );
+        assert_eq!(
+            ws.tabs
+                .iter()
+                .find(|t| t.instance_id == second)
+                .expect("second")
+                .group,
+            1
+        );
+        let file = ws.save_layout();
+        assert_eq!(file.split, Some(super::SplitDirection::Horizontal));
+        assert_eq!(
+            file.tabs.iter().map(|t| t.group).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        ws.apply_layout(&file);
+        assert_eq!(ws.split, Some(super::SplitDirection::Horizontal));
+        assert_eq!(
+            ws.tabs.iter().map(|t| t.group).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        let group_one = ws
+            .tabs
+            .iter()
+            .find(|tab| tab.group == 1)
+            .expect("group one")
+            .instance_id;
+        ws.close_tab_by_instance(group_one);
+        assert_eq!(ws.split, None, "closing one group removes the split");
+        assert_eq!(ws.tabs[0].group, 0);
     }
 
     #[test]
