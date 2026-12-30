@@ -1050,6 +1050,14 @@ impl WorkspaceState {
         Ok(new_id)
     }
 
+    /// Remove the central split, merging both groups into one tab bar.
+    pub fn unsplit(&mut self) {
+        self.split = None;
+        for tab in &mut self.tabs {
+            tab.group = 0;
+        }
+    }
+
     pub fn close_tab(&mut self, index: usize) -> Option<TabSlot> {
         if index >= self.tabs.len() {
             return None;
