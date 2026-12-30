@@ -16,7 +16,7 @@ pub(crate) fn overlay(
     focus: &DialogFocus,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (titles, heading, switch_anyway, cancel) = {
+    let (titles, heading, note, switch_anyway, cancel) = {
         let guard = lock(core);
         let host = &guard.host;
         let titles: Vec<String> = host
@@ -28,6 +28,7 @@ pub(crate) fn overlay(
         (
             titles,
             host.tr("Switch project with unsaved documents?"),
+            host.tr("Dirty documents stay open in the document list; only the central tabs switch."),
             host.tr("Switch Anyway"),
             host.tr("Cancel"),
         )
@@ -57,7 +58,7 @@ pub(crate) fn overlay(
             div()
                 .text_size(px(12.0))
                 .text_color(crate::col(wb::Color::GRAY))
-                .child("Dirty documents stay open in the document list; only the central tabs switch."),
+                .child(note),
         )
         .child(
             div()

@@ -94,8 +94,21 @@ fn register_builtin_locales(registry: &mut Registry) {
             // Panel titles.
             ("Diagnostics", "诊断"),
             ("Plugins", "插件"),
+            ("Documents", "文档"),
+            ("No open documents", "没有打开的文档"),
             ("Settings", "设置"),
             ("Welcome", "欢迎"),
+            // Project switch and document management.
+            ("Switch project with unsaved documents?", "切换到其他工程？以下文档尚未保存"),
+            ("Dirty documents stay open in the document list; only the central tabs switch.",
+             "未保存的文档仍会保留在文档列表中，只会切换中央标签布局。"),
+            ("Switch Anyway", "仍要切换"),
+            ("Continue Project Switch", "继续切换工程"),
+            ("Cancel Project Switch", "取消切换工程"),
+            ("Close Document", "关闭文档"),
+            ("Open Document Tab", "打开文档标签"),
+            ("New Document of Type…", "新建指定类型文档…"),
+            ("Apply New Document of Type", "应用新建指定类型文档"),
             // Command search palette.
             ("Type a command name or keyword", "输入命令名或关键词"),
             ("No matching commands", "没有匹配的命令"),
