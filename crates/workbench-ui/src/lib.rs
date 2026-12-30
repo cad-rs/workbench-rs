@@ -255,6 +255,9 @@ fn publish_runtime_dispatcher(core: &SharedCore) {
 fn save_layout(core: &SharedCore, root: &gpui::Entity<RootView>, cx: &App) -> bool {
     let dock = root.read(cx).dock.as_ref().and_then(|shell| shell.dump(cx));
     let mut core = lock(core);
+    if let Some(ratio) = dock.as_ref().and_then(split_ratio_from_dock) {
+        core.host.ws.split_ratio = ratio.clamp(0.1, 0.9);
+    }
     match core.save_layout(serde_json::Value::Null, dock) {
         Ok(written) => written,
         Err(e) => {
@@ -262,6 +265,24 @@ fn save_layout(core: &SharedCore, root: &gpui::Entity<RootView>, cx: &App) -> bo
             false
         }
     }
+}
+
+/// The splitter's first-share from the dumped dock state
+/// (`center.info.stack.sizes`), if the centre currently has two groups.
+fn split_ratio_from_dock(dock: &serde_json::Value) -> Option<f32> {
+    let sizes = dock
+        .get("center")?
+        .get("info")?
+        .get("stack")?
+        .get("sizes")?
+        .as_array()?;
+    if sizes.len() != 2 {
+        return None;
+    }
+    let first = sizes[0].as_f64()?;
+    let second = sizes[1].as_f64()?;
+    let total = first + second;
+    (total > 0.0).then(|| (first / total) as f32)
 }
 
 /// Panels are now independent entities, and the dock draws panel content through gpui's
@@ -593,6 +614,7 @@ impl Render for RootView {
                     .collect(),
                 active_tab: core.host.ws.active_tab().map(|t| t.instance_id.0),
                 split: core.host.ws.split,
+                split_ratio: core.host.ws.split_ratio,
                 left_tabs: core
                     .host
                     .ws

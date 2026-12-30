@@ -533,6 +533,11 @@ pub struct SavedTab {
 /// newer ones are ignored, since a layout can always fall back to the default.
 pub const LAYOUT_VERSION: u32 = 1;
 
+/// The default share of the first split group.
+fn default_split_ratio() -> f32 {
+    0.5
+}
+
 /// The layout file (design.md §6.5). The `ui` field is left for GUI frontends to save their own
 /// physical layout details.
 #[derive(Clone, Serialize, Deserialize)]
@@ -545,6 +550,9 @@ pub struct LayoutFile {
     /// The central area's split direction; None = one tab group.
     #[serde(default)]
     pub split: Option<SplitDirection>,
+    /// The first group's share of the split axis.
+    #[serde(default = "default_split_ratio")]
+    pub split_ratio: f32,
     /// The active panel ID of each dock area.
     pub area_active: Vec<(DockArea, String)>,
     /// The active Ribbon tab (stable ID; old layout files without this field fall back to the
@@ -717,6 +725,8 @@ pub struct WorkspaceState {
     pub active_tab: usize,
     /// The central area's split; `None` = one tab group.
     pub split: Option<SplitDirection>,
+    /// The first group's share of the split axis (0.1–0.9).
+    pub split_ratio: f32,
     /// Per-tab view state the frontend published through
     /// [`ViewInstance::save_state`]; written into the layout for the tab.
     pub tab_states: HashMap<TabInstanceId, serde_json::Value>,
@@ -763,6 +773,7 @@ impl WorkspaceState {
             tabs: Vec::new(),
             active_tab: 0,
             split: None,
+            split_ratio: 0.5,
             tab_states: HashMap::new(),
             work_mode: default_mode.into(),
             work_modes: Vec::new(),
@@ -1329,6 +1340,7 @@ impl WorkspaceState {
                 })
                 .collect(),
             split: self.split,
+            split_ratio: self.split_ratio,
             area_active: self
                 .area_active
                 .iter()
@@ -1368,6 +1380,7 @@ impl WorkspaceState {
         self.tabs.clear();
         self.tab_states.clear();
         self.split = file.split;
+        self.split_ratio = file.split_ratio.clamp(0.1, 0.9);
         self.active_tab = 0;
         for st in &file.tabs {
             match self.view_defs.get(st.type_id.as_str()) {
@@ -1579,14 +1592,17 @@ mod tests {
                 .group,
             1
         );
+        ws.split_ratio = 0.35;
         let file = ws.save_layout();
         assert_eq!(file.split, Some(super::SplitDirection::Horizontal));
+        assert!((file.split_ratio - 0.35).abs() < f32::EPSILON);
         assert_eq!(
             file.tabs.iter().map(|t| t.group).collect::<Vec<_>>(),
             vec![0, 1]
         );
         ws.apply_layout(&file);
         assert_eq!(ws.split, Some(super::SplitDirection::Horizontal));
+        assert!((ws.split_ratio - 0.35).abs() < f32::EPSILON);
         assert_eq!(
             ws.tabs.iter().map(|t| t.group).collect::<Vec<_>>(),
             vec![0, 1]

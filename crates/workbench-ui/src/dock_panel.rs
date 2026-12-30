@@ -490,6 +490,7 @@ pub(crate) struct ShellSnapshot {
     pub active_tab: Option<u64>,
     /// The central split direction and the two groups' tabs (v1: two groups).
     pub split: Option<wb::SplitDirection>,
+    pub split_ratio: f32,
     pub left_tabs: Vec<u64>,
     pub right_tabs: Vec<u64>,
 }
@@ -498,13 +499,16 @@ pub(crate) struct ShellSnapshot {
 
 /// What each region's layout tree was last built from. Only a change here — or
 /// of the region's displayed panel — rebuilds a region.
-#[derive(Default, Clone, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq)]
 struct ShellStructure {
     left: Vec<String>,
     right: Vec<String>,
     bottom: Vec<String>,
     center: Vec<u64>,
     center_split: Option<wb::SplitDirection>,
+    /// The centre's extent along the split axis; a resize rebuilds the split
+    /// with the persisted ratio.
+    center_extent: f32,
 }
 
 impl ShellStructure {
@@ -917,9 +921,18 @@ impl DockShell {
 
         let active = shown_tab(&snap.tabs, snap.active_tab);
         let mirrored = self.ctx.mirror.borrow().center;
+        let bounds = self.area.read(cx).bounds();
+        let split_extent = snap
+            .split
+            .map(|direction| match direction {
+                wb::SplitDirection::Horizontal => bounds.size.width.as_f32(),
+                wb::SplitDirection::Vertical => bounds.size.height.as_f32(),
+            })
+            .unwrap_or(0.0);
         if !(fresh
             || self.structure.center != snap.tabs
             || self.structure.center_split != snap.split
+            || (snap.split.is_some() && self.structure.center_extent != split_extent)
             || mirrored != active)
         {
             return;
@@ -932,12 +945,19 @@ impl DockShell {
         } else if let Some(direction) = snap.split {
             let left = self.center_group(&snap.left_tabs, active, live, cx);
             let right = self.center_group(&snap.right_tabs, active, live, cx);
+            let ratio = self
+                .current_split_ratio(cx)
+                .or(Some(snap.split_ratio))
+                .filter(|ratio| ratio.is_finite())
+                .map(|ratio| ratio.clamp(0.1, 0.9))
+                .unwrap_or(0.5);
+            let first = px(split_extent * ratio);
             match direction {
-                wb::SplitDirection::Horizontal => {
-                    DockLayout::h_split().child(left, None).child(right, None)
-                }
+                wb::SplitDirection::Horizontal => DockLayout::h_split()
+                    .child(left, Some(first))
+                    .child(right, None),
                 wb::SplitDirection::Vertical => {
-                    DockLayout::v_split().child(left, None).child(right, None)
+                    DockLayout::v_split().child(left, Some(first)).child(right, None)
                 }
             }
         } else {
@@ -949,7 +969,22 @@ impl DockShell {
         });
         self.structure.center = snap.tabs.clone();
         self.structure.center_split = snap.split;
+        self.structure.center_extent = split_extent;
         self.ctx.mirror.borrow_mut().center = active;
+    }
+
+    /// The splitter's current first-share from the live dock; `None` before
+    /// the split exists. Reading it before a rebuild keeps the user's drag
+    /// across tab changes.
+    fn current_split_ratio(&self, cx: &App) -> Option<f32> {
+        let sizes = self.area.read(cx).dump(cx).center.info.sizes()?.clone();
+        if sizes.len() != 2 {
+            return None;
+        }
+        let first = sizes[0].as_f32();
+        let second = sizes[1].as_f32();
+        let total = first + second;
+        (total > 0.0).then(|| first / total)
     }
 
     /// A tab group's layout: its tabs in order, the active one selected.
