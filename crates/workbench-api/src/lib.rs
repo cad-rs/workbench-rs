@@ -63,8 +63,8 @@ pub use command_panel::{
 };
 pub use dispatch::{clear_dispatcher, dispatch, publish_dispatcher};
 pub use documents::{
-    Document, DocumentContent, DocumentFormat, DocumentService, DocumentTypeDef, FormatUpgrade,
-    PendingSave, SaveOutcome, UndoHooks,
+    Document, DocumentContent, DocumentFormat, DocumentRef, DocumentService, DocumentTypeDef,
+    FormatUpgrade, PendingSave, SaveOutcome, StableIdFn, UndoHooks, ViewRef,
 };
 pub use geo::{Color, Point, Rect, Size};
 pub use i18n::Localizer;

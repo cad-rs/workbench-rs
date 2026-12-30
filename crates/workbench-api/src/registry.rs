@@ -24,6 +24,9 @@ pub struct Registry {
     pub panels: Vec<PanelDef>,
     pub views: Vec<ViewDef>,
     pub doc_types: Vec<DocumentTypeDef>,
+    /// Stable-identity functions registered per document type (see
+    /// [`Registry::register_document_stable_id`]).
+    pub document_stable_ids: Vec<(crate::ids::DocumentTypeId, crate::documents::StableIdFn)>,
     /// Registered setting specs (platform built-ins + plugin settings); moved into ServiceHost at
     /// build time, where the settings dialog renders from them and `app.settings.set` validates
     /// against them.
@@ -276,6 +279,19 @@ impl Registry {
             return;
         }
         self.doc_types.push(def);
+    }
+
+    /// Register the stable identity of a document type. Called by a module
+    /// after [`Self::register_document_type`]; the platform applies it when the
+    /// document service is built.
+    pub fn register_document_stable_id(
+        &mut self,
+        type_id: crate::ids::DocumentTypeId,
+        stable_id: crate::documents::StableIdFn,
+    ) {
+        self.document_stable_ids
+            .retain(|(id, _)| id != &type_id);
+        self.document_stable_ids.push((type_id, stable_id));
     }
 
     /// Remove contributions by source (cleanup when a plugin is disabled/unloaded,

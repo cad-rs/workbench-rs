@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{DocumentId, PanelId, StableId, TabInstanceId, ToolbarGroupId, ViewTypeId};
 use crate::view::ViewInstance;
+use crate::Location;
 
 /// Dock area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -223,6 +224,11 @@ pub struct ViewDef {
     pub icon: Option<String>,
     /// Whether it is a singleton: only one tab of this type is open at a time.
     pub singleton: bool,
+    /// Whether each document shown through this view gets its own central tab.
+    /// Document views (3D, drawing, 2D) turn this on; tool views leave it off.
+    /// With the flag off, a document-bound open reuses the type's tab and
+    /// rebinds it (the pre-document-tab behaviour).
+    pub document_tabs: bool,
     /// Script central view: gpui-rhai script file path (mounted by the gpui
     /// frontend). When set the tab content is fully defined by the script and
     /// `factory` is never called.
@@ -247,6 +253,7 @@ impl ViewDef {
             title: title.into(),
             icon: None,
             singleton,
+            document_tabs: false,
             script: None,
             requires: None,
             source: None,
@@ -256,6 +263,11 @@ impl ViewDef {
     /// Set the icon asset path (shown on the central tab).
     pub fn icon(mut self, path: impl Into<String>) -> Self {
         self.icon = Some(path.into());
+        self
+    }
+    /// Give every document shown through this view its own central tab.
+    pub fn document_tabs(mut self, on: bool) -> Self {
+        self.document_tabs = on;
         self
     }
     /// Script central view: content is defined by a gpui-rhai script (returns a
@@ -383,6 +395,12 @@ pub struct TabSlot {
     pub script: Option<String>,
     /// The bound document (document views).
     pub document: Option<DocumentId>,
+    /// A document to reopen after the layout is restored. Set while the tab
+    /// is a placeholder; the platform clears it once the file was read.
+    pub restore: Option<SavedDocument>,
+    /// The view state to hand to the view instance when it is first created
+    /// after a layout restore. Taken once by the frontend.
+    pub pending_state: Option<serde_json::Value>,
 }
 
 // ---- RibbonBar (design.md §7: Tab → Group → Item, stable IDs + command binding) ----
@@ -434,12 +452,58 @@ pub struct SavedPanel {
     pub visible: bool,
 }
 
+/// A document file reference persisted with a tab. The runtime [`Location`]
+/// is not `Serialize`, so the provider/key pair is stored instead.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedDocument {
+    /// The domain's stable document identity, when the type provides one.
+    #[serde(default)]
+    pub stable_id: Option<String>,
+    /// The storage provider; empty means the document has no file.
+    #[serde(default)]
+    pub provider: String,
+    /// The provider's key; empty means the document has no file.
+    #[serde(default)]
+    pub key: String,
+}
+
+impl SavedDocument {
+    pub fn from_document(document: &crate::Document) -> Self {
+        let location = document.location.as_ref();
+        Self {
+            stable_id: document.stable_id.clone(),
+            provider: location.map(|l| l.provider.clone()).unwrap_or_default(),
+            key: location.map(|l| l.key.clone()).unwrap_or_default(),
+        }
+    }
+
+    pub fn from_location(location: &Location) -> Self {
+        Self {
+            stable_id: None,
+            provider: location.provider.clone(),
+            key: location.key.clone(),
+        }
+    }
+
+    pub fn location(&self) -> Option<Location> {
+        if self.provider.is_empty() || self.key.is_empty() {
+            None
+        } else {
+            Some(Location::new(self.provider.clone(), self.key.clone()))
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedTab {
     pub type_id: String,
     pub title: String,
-    /// Whether to bind the default document on restore.
-    pub bind_document: bool,
+    /// The document the tab was bound to; the platform reopens it on restore.
+    #[serde(default)]
+    pub document: Option<SavedDocument>,
+    /// The view's opaque per-tab state (camera, active sheet, display mode).
+    #[serde(default)]
+    pub view_state: Option<serde_json::Value>,
 }
 
 /// The [`LayoutFile`] version this build writes. Older files load through `#[serde(default)]`;
@@ -622,6 +686,9 @@ pub struct WorkspaceState {
     pub panels: Vec<PanelSlot>,
     pub tabs: Vec<TabSlot>,
     pub active_tab: usize,
+    /// Per-tab view state the frontend published through
+    /// [`ViewInstance::save_state`]; written into the layout for the tab.
+    pub tab_states: HashMap<TabInstanceId, serde_json::Value>,
     /// The current work mode (a simplified Perspective: affects whether commands are enabled).
     pub work_mode: String,
     pub work_modes: Vec<String>,
@@ -663,6 +730,7 @@ impl WorkspaceState {
             panels: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
+            tab_states: HashMap::new(),
             work_mode: default_mode.into(),
             work_modes: Vec::new(),
             repaint_requested: false,
@@ -832,8 +900,13 @@ impl WorkspaceState {
         self.view_defs.values().map(|d| &d.type_id)
     }
 
-    /// Open a central view; singleton types reuse the existing tab.
-    /// `bind_document` decides whether the new tab is bound to the active document.
+    /// Open a central view.
+    ///
+    /// A view with [`ViewDef::document_tabs`] reuses only a tab already bound
+    /// to that same document, so two documents shown through the same view
+    /// type get two tabs. Without the flag a document-bound open rebinds the
+    /// type's tab. A document-free open keeps the singleton rule (tool views).
+    /// `bind_document` decides whether the new tab is bound to a document.
     pub fn open_view(
         &mut self,
         type_id: &ViewTypeId,
@@ -844,16 +917,26 @@ impl WorkspaceState {
             .view_defs
             .get(type_id.as_str())
             .ok_or_else(|| format!("Unregistered view type: {type_id}"))?;
-        if def.singleton {
-            if let Some(slot) = self.tabs.iter_mut().find(|t| t.type_id == *type_id) {
-                let id = slot.instance_id;
-                // Document-bound view: rebind the singleton tab to the current document
-                if let Some(doc) = bind_document {
-                    slot.document = Some(doc);
-                }
-                self.activate_tab_by_instance(id);
-                return Ok(id);
-            }
+        let reusable = match bind_document {
+            Some(doc) if def.document_tabs => self
+                .tabs
+                .iter()
+                .find(|t| t.type_id == *type_id && t.document == Some(doc))
+                .map(|t| t.instance_id),
+            Some(doc) => self.tabs.iter_mut().find(|t| t.type_id == *type_id).map(|slot| {
+                slot.document = Some(doc);
+                slot.instance_id
+            }),
+            None if def.singleton => self
+                .tabs
+                .iter()
+                .find(|t| t.type_id == *type_id)
+                .map(|t| t.instance_id),
+            None => None,
+        };
+        if let Some(id) = reusable {
+            self.activate_tab_by_instance(id);
+            return Ok(id);
         }
         let instance_id = TabInstanceId(self.next_tab_instance);
         self.next_tab_instance += 1;
@@ -865,9 +948,44 @@ impl WorkspaceState {
             icon: def.icon.clone(),
             script: def.script.clone(),
             document: bind_document,
+            restore: None,
+            pending_state: None,
         });
         self.active_tab = self.tabs.len() - 1;
         Ok(instance_id)
+    }
+
+    /// Duplicate a central tab: a new tab of the same type bound to the same
+    /// document, with an independent view instance (its own camera/display
+    /// state). Returns the new tab's instance id.
+    pub fn duplicate_tab(&mut self, instance_id: TabInstanceId) -> Option<TabInstanceId> {
+        let (type_id, title, icon, script, document, restore) = {
+            let source = self.tabs.iter().find(|t| t.instance_id == instance_id)?;
+            (
+                source.type_id.clone(),
+                format!("{}（副本）", source.title),
+                source.icon.clone(),
+                source.script.clone(),
+                source.document,
+                source.restore.clone(),
+            )
+        };
+        // A duplicate starts from the same view state (camera, active sheet).
+        let pending_state = self.tab_states.get(&instance_id).cloned();
+        let new_id = TabInstanceId(self.next_tab_instance);
+        self.next_tab_instance += 1;
+        self.tabs.push(TabSlot {
+            instance_id: new_id,
+            type_id,
+            title,
+            icon,
+            script,
+            document,
+            restore,
+            pending_state,
+        });
+        self.active_tab = self.tabs.len() - 1;
+        Some(new_id)
     }
 
     pub fn close_tab(&mut self, index: usize) -> Option<TabSlot> {
@@ -875,6 +993,7 @@ impl WorkspaceState {
             return None;
         }
         let removed = self.tabs.remove(index);
+        self.tab_states.remove(&removed.instance_id);
         if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len().saturating_sub(1);
         }
@@ -1080,7 +1199,13 @@ impl WorkspaceState {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("没有布局 `{name}`"))?;
-        Ok(self.apply_layout(&file))
+        let skipped = self.apply_layout(&file);
+        // A named layout is an in-session arrangement: it must not schedule
+        // file reopens (that is the persisted layout's job).
+        for tab in &mut self.tabs {
+            tab.restore = None;
+        }
+        Ok(skipped)
     }
 
     /// The saved layout names, sorted.
@@ -1117,7 +1242,10 @@ impl WorkspaceState {
                 .map(|t| SavedTab {
                     type_id: t.type_id.0.clone(),
                     title: t.title.clone(),
-                    bind_document: t.document.is_some(),
+                    // `AppRuntime::save_layout` fills the document reference
+                    // from the document service; the model alone has no file.
+                    document: None,
+                    view_state: self.tab_states.get(&t.instance_id).cloned(),
                 })
                 .collect(),
             area_active: self
@@ -1157,6 +1285,7 @@ impl WorkspaceState {
         // Central tabs
         let saved_active = file.active_tab;
         self.tabs.clear();
+        self.tab_states.clear();
         self.active_tab = 0;
         for st in &file.tabs {
             match self.view_defs.get(st.type_id.as_str()) {
@@ -1169,9 +1298,11 @@ impl WorkspaceState {
                         title: st.title.clone(),
                         icon: def.icon.clone(),
                         script: def.script.clone(),
-                        // Documents are not restored across sessions; the workbench rebinds
-                        // them when needed
                         document: None,
+                        // The platform reopens the file off the UI thread and
+                        // binds it to this tab; `restore` is the pending link.
+                        restore: st.document.clone(),
+                        pending_state: st.view_state.clone(),
                     });
                 }
                 None => skipped.push(format!(
@@ -1213,7 +1344,8 @@ impl WorkspaceState {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextEdit, ViewDef, WorkspaceState};
+    use super::{SavedDocument, TextEdit, ViewDef, WorkspaceState};
+    use serde_json::json;
 
     #[test]
     fn named_layouts_save_apply_list_and_remove() {
@@ -1245,6 +1377,136 @@ mod tests {
         assert!(ws.remove_named_layout("two-up"));
         assert!(ws.apply_named_layout("two-up").is_err());
         assert!(ws.save_named_layout("  ").is_err());
+    }
+
+    #[test]
+    fn document_bound_opens_one_tab_per_document() {
+        let mut ws = WorkspaceState::new("design");
+        let def = ViewDef::new("rcad.view3d", "3D", true, || {
+            struct Stub;
+            impl super::ViewInstance for Stub {
+                fn type_id(&self) -> super::ViewTypeId {
+                    super::ViewTypeId::new("rcad.view3d")
+                }
+                fn title(&self) -> String {
+                    "3D".to_string()
+                }
+            }
+            Box::new(Stub)
+        })
+        .document_tabs(true);
+        ws.register_view(def).expect("register view");
+        let view = super::ViewTypeId::new("rcad.view3d");
+        let one = super::DocumentId(1);
+        let two = super::DocumentId(2);
+        let first = ws.open_view(&view, Some(one), None).expect("open first");
+        let second = ws.open_view(&view, Some(two), None).expect("open second");
+        assert_ne!(first, second, "two documents get two tabs");
+        assert_eq!(ws.tabs.len(), 2);
+        let same = ws
+            .open_view(&view, Some(one), None)
+            .expect("reopen the first document");
+        assert_eq!(same, first);
+        assert_eq!(ws.tabs.len(), 2, "reopening a document does not duplicate its tab");
+        let tool = ws.open_view(&view, None, None).expect("tool open");
+        assert_eq!(ws.tabs.len(), 2, "a document-free open keeps the singleton rule");
+        assert_eq!(ws.active_tab().map(|t| t.instance_id), Some(tool));
+    }
+
+    #[test]
+    fn duplicate_tab_copies_the_bound_document() {
+        let mut ws = WorkspaceState::new("design");
+        let def = ViewDef::new("rcad.view3d", "3D", true, || {
+            struct Stub;
+            impl super::ViewInstance for Stub {
+                fn type_id(&self) -> super::ViewTypeId {
+                    super::ViewTypeId::new("rcad.view3d")
+                }
+                fn title(&self) -> String {
+                    "3D".to_string()
+                }
+            }
+            Box::new(Stub)
+        })
+        .document_tabs(true);
+        ws.register_view(def).expect("register view");
+        let view = super::ViewTypeId::new("rcad.view3d");
+        let first = ws
+            .open_view(&view, Some(super::DocumentId(7)), None)
+            .expect("open");
+        let copy = ws.duplicate_tab(first).expect("duplicate");
+        assert_ne!(copy, first);
+        let original = ws.tabs.iter().find(|t| t.instance_id == first).expect("original");
+        let duplicated = ws.tabs.iter().find(|t| t.instance_id == copy).expect("copy");
+        assert_eq!(duplicated.document, original.document);
+        assert_eq!(duplicated.type_id, original.type_id);
+    }
+
+    #[test]
+    fn a_saved_layout_carries_the_document_file_as_pending() {
+        let mut ws = WorkspaceState::new("design");
+        let def = ViewDef::new("rcad.view3d", "3D", true, || {
+            struct Stub;
+            impl super::ViewInstance for Stub {
+                fn type_id(&self) -> super::ViewTypeId {
+                    super::ViewTypeId::new("rcad.view3d")
+                }
+                fn title(&self) -> String {
+                    "3D".to_string()
+                }
+            }
+            Box::new(Stub)
+        })
+        .document_tabs(true);
+        ws.register_view(def).expect("register view");
+        ws.open_view(
+            &super::ViewTypeId::new("rcad.view3d"),
+            Some(super::DocumentId(1)),
+            None,
+        )
+        .expect("open");
+        let mut file = ws.save_layout();
+        file.tabs[0].document = Some(SavedDocument {
+            stable_id: None,
+            provider: "local".to_string(),
+            key: "/tmp/a.rcad".to_string(),
+        });
+        let skipped = ws.apply_layout(&file);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(ws.tabs[0].document.is_none(), "the file is reopened later");
+        let restore = ws.tabs[0].restore.as_ref().expect("pending location");
+        assert_eq!(restore.key, "/tmp/a.rcad");
+    }
+
+    #[test]
+    fn a_saved_layout_carries_opaque_view_state() {
+        let mut ws = WorkspaceState::new("design");
+        let def = ViewDef::new("rcad.view3d", "3D", true, || {
+            struct Stub;
+            impl super::ViewInstance for Stub {
+                fn type_id(&self) -> super::ViewTypeId {
+                    super::ViewTypeId::new("rcad.view3d")
+                }
+                fn title(&self) -> String {
+                    "3D".to_string()
+                }
+            }
+            Box::new(Stub)
+        })
+        .document_tabs(true);
+        ws.register_view(def).expect("register view");
+        let tab = ws
+            .open_view(
+                &super::ViewTypeId::new("rcad.view3d"),
+                Some(super::DocumentId(1)),
+                None,
+            )
+            .expect("open");
+        ws.tab_states.insert(tab, json!({ "camera": [1, 2, 3] }));
+        let file = ws.save_layout();
+        assert_eq!(file.tabs[0].view_state, Some(json!({ "camera": [1, 2, 3] })));
+        ws.apply_layout(&file);
+        assert_eq!(ws.tabs[0].pending_state, Some(json!({ "camera": [1, 2, 3] })));
     }
 
     #[test]

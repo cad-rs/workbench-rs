@@ -448,10 +448,33 @@ fn view_canvas(
             return (slot_placeholder(), false);
         };
         let mut view = instance.borrow_mut();
+        if let SlotKey::Central(id) = &key {
+            let (document, pending_state) = guard
+                .host
+                .ws
+                .tabs
+                .iter_mut()
+                .find(|t| t.instance_id.0 == *id)
+                .map(|t| (t.document, t.pending_state.take()))
+                .unwrap_or((None, None));
+            view.bind_document(document);
+            if let Some(state) = pending_state {
+                view.restore_state(state);
+            }
+        }
         let built = view.element(&mut *guard as &mut dyn wb::AppServices);
         // Read after `element`: it is what clears the flag (adopting a landed
         // result) or sets it (spawning a task).
         let wants = view.wants_repaint();
+        if let SlotKey::Central(id) = &key {
+            if let Some(state) = view.save_state() {
+                guard
+                    .host
+                    .ws
+                    .tab_states
+                    .insert(wb::TabInstanceId(*id), state);
+            }
+        }
         (built, wants)
     };
 
@@ -1382,9 +1405,13 @@ pub fn run(builder: workbench_core::WorkbenchAppBuilder, window_title: &str) -> 
     // layout file (first launch) or a parse failure this returns None → the default layout.
     let dock = {
         let mut core = lock(&core);
-        core.load_layout()
+        let dock = core
+            .load_layout()
             .and_then(|restored| restored.dock)
-            .and_then(|dock| serde_json::from_value(dock).ok())
+            .and_then(|dock| serde_json::from_value(dock).ok());
+        // Reopen the files of the tabs the restored layout marked pending.
+        core.restore_layout_documents();
+        dock
     };
     // Window/taskbar icon from the product profile (`window_icon` PNG asset).
     // Decode failure is non-fatal: the exe's embedded icon stays the fallback.

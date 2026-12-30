@@ -36,6 +36,9 @@ where
 /// Document serialize function (supplied by the domain module; a failure returns a
 /// user-readable error).
 pub type DocumentSerializeFn = fn(&dyn DocumentContent) -> Result<Vec<u8>, String>;
+/// A document type's stable identity (a container UUID, a domain key). None
+/// means the type has no identity that survives a rename.
+pub type StableIdFn = fn(&dyn DocumentContent) -> Option<String>;
 /// Document deserialize function (supplied by the domain module).
 pub type DocumentDeserializeFn = fn(&[u8]) -> Result<Box<dyn DocumentContent>, String>;
 
@@ -173,10 +176,47 @@ struct UndoEntry {
     after: Box<dyn DocumentContent>,
 }
 
+/// A document's identity as seen by tabs, links and layout persistence.
+///
+/// Unlike the runtime [`DocumentId`], this survives a restart: the stable id
+/// is the domain's UUID (when the type registers one) and the location names
+/// the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentRef {
+    pub stable_id: Option<String>,
+    pub type_id: DocumentTypeId,
+    pub title: String,
+    pub location: Option<Location>,
+}
+
+impl DocumentRef {
+    pub fn of(document: &Document) -> Self {
+        Self {
+            stable_id: document.stable_id.clone(),
+            type_id: document.type_id.clone(),
+            title: document.title.clone(),
+            location: document.location.clone(),
+        }
+    }
+}
+
+/// A semantic view reference: which document, which view type, and the
+/// view's opaque state (camera, active sheet, display mode). The platform
+/// persists and restores it; it never interprets `state`.
+#[derive(Clone, Debug)]
+pub struct ViewRef {
+    pub document: Option<DocumentRef>,
+    pub view: crate::ids::ViewTypeId,
+    pub state: Option<serde_json::Value>,
+}
+
 /// One open document.
 pub struct Document {
     pub id: DocumentId,
     pub type_id: DocumentTypeId,
+    /// The domain's stable identity (a container UUID, when the document type
+    /// registered one with [`DocumentService::register_stable_id`]).
+    pub stable_id: Option<String>,
     pub title: String,
     /// The file the document was opened from or last saved to.
     pub location: Option<Location>,
@@ -222,6 +262,9 @@ pub struct DocumentService {
     docs: Vec<Document>,
     next_id: u64,
     types: Vec<DocumentTypeDef>,
+    /// Stable-identity functions by document type (see
+    /// [`Self::register_stable_id`]).
+    stable_ids: Vec<(DocumentTypeId, StableIdFn)>,
     active: Option<DocumentId>,
 }
 
@@ -231,6 +274,7 @@ impl DocumentService {
             docs: Vec::new(),
             next_id: 1,
             types: Vec::new(),
+            stable_ids: Vec::new(),
             active: None,
         }
     }
@@ -243,6 +287,21 @@ impl DocumentService {
         }
         self.types.push(def);
         Ok(())
+    }
+
+    /// Register the type's stable identity. Documents of this type then carry
+    /// the returned key in [`Document::stable_id`], which layout restore and
+    /// links can use independently of the file path.
+    pub fn register_stable_id(&mut self, type_id: DocumentTypeId, f: StableIdFn) {
+        self.stable_ids.retain(|(id, _)| id != &type_id);
+        self.stable_ids.push((type_id, f));
+    }
+
+    fn stable_id_of(&self, type_id: &DocumentTypeId, content: &dyn DocumentContent) -> Option<String> {
+        self.stable_ids
+            .iter()
+            .find(|(id, _)| id == type_id)
+            .and_then(|(_, f)| f(content))
     }
 
     pub fn types(&self) -> &[DocumentTypeDef] {
@@ -365,9 +424,11 @@ impl DocumentService {
     ) -> DocumentId {
         let id = DocumentId(self.next_id);
         self.next_id += 1;
+        let stable_id = self.stable_id_of(&type_id, content.as_ref());
         self.docs.push(Document {
             id,
             type_id,
+            stable_id,
             title,
             location,
             file_stamp: None,
@@ -980,6 +1041,21 @@ mod tests {
             .unwrap();
         assert_eq!(docs.read::<Text, _>(id, |t| t.0.clone()).as_deref(), Some("x"));
         assert!(docs.type_for("c.bin").is_err());
+    }
+
+    #[test]
+    fn a_registered_stable_id_reaches_the_document() {
+        let (mut docs, _) = service();
+        docs.register_stable_id(DocumentTypeId::new("test.text"), |_| {
+            Some("stable-1".to_string())
+        });
+        let id = docs
+            .create(&DocumentTypeId::new("test.text"), "stable")
+            .unwrap();
+        assert_eq!(
+            docs.get(id).unwrap().stable_id.as_deref(),
+            Some("stable-1")
+        );
     }
 
     #[test]

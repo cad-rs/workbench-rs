@@ -1256,6 +1256,15 @@ impl AppRuntime {
         dock: Option<serde_json::Value>,
     ) -> Result<bool, String> {
         let mut file = self.host.ws.save_layout();
+        // The workspace model only has document IDs; attach each bound
+        // document's file so a restart can reopen the tab.
+        for (saved, tab) in file.tabs.iter_mut().zip(self.host.ws.tabs.iter()) {
+            saved.document = tab
+                .document
+                .and_then(|id| self.host.docs.get(id))
+                .map(api::workspace::SavedDocument::from_document)
+                .or_else(|| tab.restore.clone());
+        }
         file.ui = Some(ui);
         file.dock = dock;
         let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
@@ -1302,6 +1311,122 @@ impl AppRuntime {
             ui: file.ui,
             dock: file.dock,
         })
+    }
+
+    /// Reopen the documents of tabs a restored layout marked as pending. Each
+    /// read runs off the UI thread; the opened document is bound back to its
+    /// tab. A tab whose file cannot be read is closed (it would otherwise show
+    /// the active document under a stale title).
+    pub fn restore_layout_documents(&mut self) {
+        let pending: Vec<(api::TabInstanceId, api::workspace::SavedDocument)> = self
+            .host
+            .ws
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.restore.clone().map(|document| (tab.instance_id, document)))
+            .collect();
+        for (instance_id, saved) in pending {
+            // An autosaved document with the same stable identity wins over
+            // the file on disk: its edits have not been written yet.
+            let recovered = saved.stable_id.as_ref().and_then(|stable_id| {
+                self.host
+                    .docs
+                    .docs()
+                    .find(|doc| doc.stable_id.as_deref() == Some(stable_id.as_str()))
+                    .map(|doc| doc.id)
+            });
+            if let Some(doc_id) = recovered {
+                bind_restored_tab(self, instance_id, doc_id);
+                continue;
+            }
+            let Some(location) = saved.location() else {
+                close_restored_tab(self, instance_id);
+                continue;
+            };
+            let target = location.clone();
+            api::CommandCtx::new(self).read_file(location, Box::new(move |app, bytes| {
+                restore_document_into_tab(app, instance_id, target, bytes);
+            }));
+        }
+    }
+}
+
+fn restore_document_into_tab(
+    app: &mut dyn api::AppServices,
+    instance_id: api::TabInstanceId,
+    location: api::Location,
+    bytes: Result<Vec<u8>, String>,
+) {
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            app.host()
+                .log
+                .warn(format!("Could not reopen {location}: {error}"));
+            close_restored_tab(app, instance_id);
+            return;
+        }
+    };
+    let type_id = match app.host().docs.type_for(location.file_name()) {
+        Ok(type_id) => type_id,
+        Err(error) => {
+            app.host()
+                .log
+                .warn(format!("Could not reopen {location}: {error}"));
+            close_restored_tab(app, instance_id);
+            return;
+        }
+    };
+    let title = api::storage::split_file_name(location.file_name()).0.to_string();
+    let opened = app
+        .host()
+        .docs
+        .open_bytes(&type_id, &title, Some(location.clone()), &bytes);
+    match opened {
+        Ok(doc_id) => bind_restored_tab(app, instance_id, doc_id),
+        Err(error) => {
+            app.host()
+                .log
+                .warn(format!("Could not reopen {location}: {error}"));
+            close_restored_tab(app, instance_id);
+        }
+    }
+}
+
+fn bind_restored_tab(
+    app: &mut dyn api::AppServices,
+    instance_id: api::TabInstanceId,
+    doc_id: api::DocumentId,
+) {
+    let was_active = app.host().ws.active_tab().map(|t| t.instance_id) == Some(instance_id);
+    let doc_title = app.host().docs.get(doc_id).map(|doc| doc.title.clone());
+    if let Some(tab) = app
+        .host()
+        .ws
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.instance_id == instance_id)
+    {
+        tab.document = Some(doc_id);
+        tab.restore = None;
+        if let Some(title) = doc_title {
+            tab.title = title;
+        }
+    }
+    if was_active {
+        app.host().docs.set_active(Some(doc_id));
+    }
+}
+
+fn close_restored_tab(app: &mut dyn api::AppServices, instance_id: api::TabInstanceId) {
+    let index = app
+        .host()
+        .ws
+        .tabs
+        .iter()
+        .position(|tab| tab.instance_id == instance_id);
+    if let Some(index) = index {
+        app.host().ws.close_tab(index);
     }
 }
 
@@ -1990,6 +2115,9 @@ impl WorkbenchAppBuilder {
             if let Err(e) = host.docs.register_type(def) {
                 host.log.error(e);
             }
+        }
+        for (type_id, stable_id) in std::mem::take(&mut registry.document_stable_ids) {
+            host.docs.register_stable_id(type_id, stable_id);
         }
         for def in std::mem::take(&mut registry.views) {
             if let Err(e) = host.ws.register_view(def) {

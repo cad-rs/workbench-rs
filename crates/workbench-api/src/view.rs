@@ -1,6 +1,6 @@
 //! The view contract (design.md §9): registration, lifecycle and presentation.
 
-use crate::ids::ViewTypeId;
+use crate::ids::{DocumentId, ViewTypeId};
 use crate::services::AppServices;
 
 /// A view instance: the content unit shared by panels and central tabs.
@@ -24,6 +24,19 @@ pub trait ViewInstance: 'static {
     fn element(&mut self, _host: &mut dyn AppServices) -> Option<Box<dyn std::any::Any>> {
         None
     }
+    /// Bind the view to the document of its central tab (`None` for a
+    /// document-free tool view). Called before every `element`, so a view that
+    /// shows a document must use this binding instead of the global active
+    /// document; that is what makes several document tabs independent.
+    fn bind_document(&mut self, _document: Option<DocumentId>) {}
+    /// The view's per-tab UI state (a camera pose, the active drawing sheet, a
+    /// display mode). The platform persists it opaquely with the tab and hands
+    /// it back through [`Self::restore_state`] when the tab is recreated.
+    fn save_state(&self) -> Option<serde_json::Value> {
+        None
+    }
+    /// Restore the state previously returned by [`Self::save_state`].
+    fn restore_state(&mut self, _state: serde_json::Value) {}
     /// Whether background work is still running and the platform should keep scheduling frames.
     ///
     /// `element` is only called when the view is **repainted**, and gpui does not repaint while the
