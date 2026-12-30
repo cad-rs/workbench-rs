@@ -1660,17 +1660,25 @@ fn launch_app(
             // The old implementation only looked at `running > 0`, so the predicate turned false
             // the moment a task finished and the terminal event never got pumped; the Diagnostics
             // panel's "Background tasks running/total" then lagged until the next input.
-            let (needs_repaint, url_to_open, close_approved) = {
+            let (needs_repaint, url_to_open, clipboard_text, close_approved) = {
                 let mut core = lock(&core_loop);
                 let needs_repaint = core.frame_tick(0.1);
                 let ws = &mut core.host.ws;
-                (needs_repaint, ws.url_to_open.take(), std::mem::take(&mut ws.close_approved))
+                (
+                    needs_repaint,
+                    ws.url_to_open.take(),
+                    ws.clipboard_text.take(),
+                    std::mem::take(&mut ws.close_approved),
+                )
             };
             if close_approved {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
             if let Some(url) = url_to_open {
                 cx.update(|cx| cx.open_url(&url));
+            }
+            if let Some(text) = clipboard_text {
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
             }
             if needs_repaint {
                 if let Some(weak) = weak_root.clone() {

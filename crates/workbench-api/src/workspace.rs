@@ -662,6 +662,9 @@ pub struct WorkspaceState {
     pub close_approved: bool,
     /// A page for the frontend to open in the browser, which then clears this.
     pub url_to_open: Option<String>,
+    /// Text for the frontend to write to the system clipboard, which then
+    /// clears this. Commands set it for "copy link" style actions.
+    pub clipboard_text: Option<String>,
     /// Active settings text edit (`app.settings.edit_begin`): the key being
     /// edited and the edit buffer. Frontend renders an input overlay and
     /// routes keystrokes into the buffer while this is Some; Enter commits
@@ -720,6 +723,7 @@ impl WorkspaceState {
             dialog: None,
             close_approved: false,
             url_to_open: None,
+            clipboard_text: None,
             text_edit: None,
             command_panel: None,
             command_flyout_open: false,
