@@ -1381,6 +1381,23 @@ impl AppRuntime {
     /// then apply the incoming project's saved layout and reopen its
     /// documents. A project with no saved layout keeps the current tabs.
     fn switch_project_layout(&mut self, scope: &str) {
+        // Do not drop unsaved work silently: keep the current layout until the
+        // user saves or closes the dirty documents. The next active-document
+        // change retries the switch.
+        let dirty: Vec<String> = self
+            .host
+            .docs
+            .docs()
+            .filter(|doc| doc.dirty)
+            .map(|doc| doc.title.clone())
+            .collect();
+        if !dirty.is_empty() {
+            self.host.log.warn(format!(
+                "Keeping the current workspace layout: unsaved documents ({}); save or close them first",
+                dirty.join(", ")
+            ));
+            return;
+        }
         if let Some(previous) = self.active_project_scope.clone() {
             if let Ok(json) = self.layout_json(serde_json::Value::Null, None) {
                 let _ = self
