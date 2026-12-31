@@ -296,7 +296,16 @@ fn apply_plugin_result(
     result: PluginTaskResult,
     map: Option<&PluginResultMap>,
 ) -> Result<TaskOutcome, String> {
-    let note = result.note.clone();
+    // A Worker plugin cannot set `note` directly (it only returns the
+    // envelope), so fall back to the conventional `text` field: the task
+    // detail then shows the plugin's summary line.
+    let note = result.note.clone().or_else(|| {
+        result
+            .result
+            .get("text")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    });
     let commit = match map {
         Some(map) => map(result)?,
         None => None,

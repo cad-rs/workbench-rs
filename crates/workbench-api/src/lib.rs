@@ -86,7 +86,10 @@ pub use state::StateStore;
 // modules (batch 3-3); the names stay so existing `wb::storage` / `wb::picker`
 // paths keep working.
 pub use product_kit::{picker, storage};
-pub use product_kit::compute::{WasmTaskPolicy, WorkerTaskHost};
+pub use product_kit::compute::{
+    ComputeEvent, ComputeOutcome, RequestId, WasmTaskPolicy, WorkerEvent, WorkerEventSink,
+    WorkerJob, WorkerTaskHost,
+};
 pub use picker::FilePicker;
 pub use storage::{Entry, FileStamp, Location, Storage, StorageFuture, StorageProvider};
 pub use tasks::{
