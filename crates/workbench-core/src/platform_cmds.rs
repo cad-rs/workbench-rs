@@ -1058,14 +1058,23 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
     );
 
     // A show/hide command per panel + the "View" toolbar group (including the platform's own
-    // panels)
+    // panels). A plugin panel's toggle carries the panel's source so disabling the plugin removes
+    // the toggle command and its View-group button with the panel.
     let panels: Vec<_> = registry
         .panels
         .iter()
-        .map(|p| (p.id.0.clone(), p.title.clone(), p.icon.clone(), p.requires.clone()))
+        .map(|p| {
+            (
+                p.id.0.clone(),
+                p.title.clone(),
+                p.icon.clone(),
+                p.requires.clone(),
+                p.source.clone(),
+            )
+        })
         .collect();
     let mut window_group = api::ToolbarGroup::new("app.window", "View");
-    for (id, title, icon, requires) in panels {
+    for (id, title, icon, requires, source) in panels {
         let command = format!("{TOGGLE_PANEL_PREFIX}{id}");
         let mut def = CommandDef::sync(
             command.clone(),
@@ -1082,6 +1091,9 @@ pub fn register(registry: &mut Registry, ribbon_collapse: bool) {
         }
         if let Some(feature) = requires {
             def = def.requires(feature);
+        }
+        if let Some(source) = source {
+            def = def.from_source(source);
         }
         registry.register_command(def);
         window_group.items.push(api::ToolbarItem::labeled(command, title));
