@@ -10,7 +10,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use product_kit::compute::{
     task_execution, CancelFlag, ComputeEvent, ComputeOutcome, RequestId, TaskExecution,
-    WasmTaskPolicy, WorkerEventSink, WorkerJob, WorkerTaskHost,
+    WasmTaskPolicy, WorkerEvent, WorkerEventSink, WorkerJob, WorkerTaskHost,
 };
 
 use crate::documents::DocumentContent;
@@ -509,30 +509,41 @@ impl TaskManager {
         let send = move |event: TaskEvent| {
             let _ = tx.lock().expect("task event sender").send(event);
         };
+        // Binary reply chunks (a mesh, a baked scene, ...) accumulate here
+        // and ride the terminal `PluginTaskResult`.
+        let blobs = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink_blobs = blobs.clone();
         let sink: WorkerEventSink = Box::new(move |event| match event {
-            ComputeEvent::Progress {
+            WorkerEvent::Blob(chunk) => {
+                sink_blobs
+                    .lock()
+                    .expect("plugin blob buffer")
+                    .push(chunk);
+            }
+            WorkerEvent::Control(ComputeEvent::Progress {
                 id,
                 fraction,
                 stage,
-            } => {
+            }) => {
                 send(TaskEvent::Progress {
                     id: TaskId(id.0),
                     progress: fraction,
                     stage,
                 });
             }
-            ComputeEvent::Log { id, message } => {
+            WorkerEvent::Control(ComputeEvent::Log { id, message }) => {
                 send(TaskEvent::Log {
                     id: TaskId(id.0),
                     message,
                 });
             }
-            ComputeEvent::Finished { id, outcome } => {
+            WorkerEvent::Control(ComputeEvent::Finished { id, outcome }) => {
+                let blobs = std::mem::take(&mut *sink_blobs.lock().expect("plugin blob buffer"));
                 let outcome = match outcome {
                     ComputeOutcome::Ok { result } => apply_plugin_result(
                         PluginTaskResult {
                             result,
-                            blobs: Vec::new(),
+                            blobs,
                             note: None,
                         },
                         map.as_ref(),
@@ -746,17 +757,18 @@ mod tests {
     impl WorkerTaskHost for FakeWorkerHost {
         fn submit(&self, job: WorkerJob, events: WorkerEventSink) -> Result<(), String> {
             assert_eq!(job.method, "plugin.invoke");
-            events(ComputeEvent::Progress {
+            events(WorkerEvent::Control(ComputeEvent::Progress {
                 id: job.id,
                 fraction: Some(0.4),
                 stage: Some("worker".to_string()),
-            });
-            events(ComputeEvent::Finished {
+            }));
+            events(WorkerEvent::Blob(vec![7, 8]));
+            events(WorkerEvent::Control(ComputeEvent::Finished {
                 id: job.id,
                 outcome: ComputeOutcome::Ok {
                     result: serde_json::json!({ "faces": 6 }),
                 },
-            });
+            }));
             Ok(())
         }
 
@@ -775,6 +787,7 @@ mod tests {
         }));
         let map: PluginResultMap = Arc::new(|result: PluginTaskResult| {
             assert_eq!(result.result["faces"], 6);
+            assert_eq!(result.blobs, vec![vec![7, 8]]);
             Ok(None)
         });
         let id = manager.spawn_plugin_on(TaskExecution::Worker, spec(None, Some(map)));
