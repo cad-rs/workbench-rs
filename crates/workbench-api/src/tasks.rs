@@ -8,7 +8,10 @@
 use std::collections::BTreeMap;
 use std::sync::{mpsc, Arc, Mutex};
 
-use product_kit::compute::{task_execution, CancelFlag, TaskExecution, WasmTaskPolicy};
+use product_kit::compute::{
+    task_execution, CancelFlag, ComputeEvent, ComputeOutcome, RequestId, TaskExecution,
+    WasmTaskPolicy, WorkerEventSink, WorkerJob, WorkerTaskHost,
+};
 
 use crate::documents::DocumentContent;
 use crate::ids::{DocumentId, TaskId};
@@ -44,6 +47,8 @@ pub enum TaskKind {
     Thread,
     Async,
     Inline,
+    /// A Web Worker / remote engine host (wasm32).
+    Worker,
 }
 
 impl TaskKind {
@@ -52,6 +57,7 @@ impl TaskKind {
             TaskKind::Thread => "Thread",
             TaskKind::Async => "Async",
             TaskKind::Inline => "Inline",
+            TaskKind::Worker => "Worker",
         }
     }
 }
@@ -227,6 +233,43 @@ pub struct TaskSpec {
     pub wasm: WasmTaskPolicy,
 }
 
+/// The result of one plugin task: a JSON reply plus optional binary blobs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginTaskResult {
+    pub result: serde_json::Value,
+    pub blobs: Vec<Vec<u8>>,
+    pub note: Option<String>,
+}
+
+/// The native plugin task body: runs in the task thread.
+pub type PluginRun =
+    Box<dyn FnOnce(&mut TaskCtx) -> Result<PluginTaskResult, TaskFailure> + Send>;
+
+/// Maps a plugin result to an optional document commit on the manager's
+/// thread (native) or after the Worker replies (web).
+pub type PluginResultMap =
+    Arc<dyn Fn(PluginTaskResult) -> Result<Option<DocCommit>, String> + Send + Sync>;
+
+/// A plugin background task.
+///
+/// `plugin_id` / `command` / `arguments` / `blobs` are serializable so a web
+/// Worker host can run them off the UI thread; `run` is the native body. The
+/// task manager never touches the document directly: the result is mapped to
+/// an optional [`DocCommit`] on the manager's thread, exactly like a plain
+/// background task.
+pub struct PluginTaskSpec {
+    pub title: String,
+    pub cancellable: bool,
+    pub plugin_id: String,
+    pub command: String,
+    pub arguments: serde_json::Value,
+    pub blobs: Vec<Vec<u8>>,
+    /// Native body. Ignored on web, where the Worker host runs the plugin.
+    pub run: Option<PluginRun>,
+    /// Applied to the result when it arrives (both targets).
+    pub map: Option<PluginResultMap>,
+}
+
 /// The task manager: owned by the UI thread. Events are pumped out of the channel by the host's
 /// `frame_tick`.
 pub struct TaskManager {
@@ -234,6 +277,10 @@ pub struct TaskManager {
     tx: mpsc::Sender<TaskEvent>,
     tasks: BTreeMap<u64, TaskInfo>,
     cancel_flags: BTreeMap<u64, CancelFlag>,
+    /// The product's Worker host (wasm32). None = Worker tasks fail visibly.
+    worker_host: Option<Arc<dyn WorkerTaskHost>>,
+    /// Task id -> the Worker request id, so cancellation reaches the host.
+    worker_ids: BTreeMap<u64, RequestId>,
 }
 
 /// A task session: the handle the core holds after creating a task (ID + progress/cancellation
@@ -243,6 +290,20 @@ pub struct TaskSession {
     pub handle: ProgressHandle,
 }
 
+/// Turn a plugin result into the task outcome: apply the optional map on the
+/// caller's thread and keep the note.
+fn apply_plugin_result(
+    result: PluginTaskResult,
+    map: Option<&PluginResultMap>,
+) -> Result<TaskOutcome, String> {
+    let note = result.note.clone();
+    let commit = match map {
+        Some(map) => map(result)?,
+        None => None,
+    };
+    Ok(TaskOutcome::Succeeded { note, commit })
+}
+
 impl TaskManager {
     pub fn new(tx: mpsc::Sender<TaskEvent>) -> Self {
         Self {
@@ -250,7 +311,16 @@ impl TaskManager {
             tx,
             tasks: BTreeMap::new(),
             cancel_flags: BTreeMap::new(),
+            worker_host: None,
+            worker_ids: BTreeMap::new(),
         }
+    }
+
+    /// Install the product's Worker host (a Web Worker, remote engine, or a
+    /// product bridge). Without one, [`TaskManager::spawn_plugin`] fails with
+    /// a structured task error on wasm.
+    pub fn install_worker_host(&mut self, host: Arc<dyn WorkerTaskHost>) {
+        self.worker_host = Some(host);
     }
 
     /// Register a new task (Running) and return its session; the caller drives the task body (a
@@ -293,6 +363,7 @@ impl TaskManager {
         let execution = task_execution(spec.wasm);
         let kind = match execution {
             TaskExecution::Inline => TaskKind::Inline,
+            TaskExecution::Worker => TaskKind::Worker,
             TaskExecution::Thread | TaskExecution::Unavailable => TaskKind::Thread,
         };
         let session = self.begin(&spec.title, spec.cancellable, kind);
@@ -308,6 +379,16 @@ impl TaskManager {
                 let _ = self.tx.send(TaskEvent::Finished {
                     id: session.id,
                     outcome,
+                });
+            }
+            TaskExecution::Worker => {
+                // A plain TaskSpec has no serializable Worker body; plugin
+                // tasks use `spawn_plugin`.
+                let _ = self.tx.send(TaskEvent::Finished {
+                    id: session.id,
+                    outcome: TaskOutcome::Failed {
+                        error: "Worker execution is only available to spawn_plugin".to_string(),
+                    },
                 });
             }
             TaskExecution::Unavailable => {
@@ -346,8 +427,152 @@ impl TaskManager {
         session.id
     }
 
+    /// Spawn a plugin task.
+    ///
+    /// Desktop: the spec's `run` body runs on a background thread.
+    /// Web: the installed [`WorkerTaskHost`] runs the serializable
+    /// `plugin_id`/`command`/`arguments` in a Worker; `run` is ignored.
+    /// Both paths map the result to an optional [`DocCommit`] through `map`.
+    pub fn spawn_plugin(&mut self, spec: PluginTaskSpec) -> TaskId {
+        self.spawn_plugin_on(task_execution(WasmTaskPolicy::Worker), spec)
+    }
+
+    /// Test seam: force one execution. Private so only this module's tests can
+    /// simulate the wasm Worker path on a native test runner.
+    fn spawn_plugin_on(&mut self, execution: TaskExecution, spec: PluginTaskSpec) -> TaskId {
+        match execution {
+            TaskExecution::Thread => self.spawn_plugin_thread(spec),
+            TaskExecution::Worker => self.spawn_plugin_worker(spec),
+            TaskExecution::Inline | TaskExecution::Unavailable => {
+                let session = self.begin(&spec.title, spec.cancellable, TaskKind::Inline);
+                let _ = self.tx.send(TaskEvent::Finished {
+                    id: session.id,
+                    outcome: TaskOutcome::Failed {
+                        error: "plugin tasks need a background thread or a Worker host".to_string(),
+                    },
+                });
+                session.id
+            }
+        }
+    }
+
+    fn spawn_plugin_thread(&mut self, spec: PluginTaskSpec) -> TaskId {
+        let session = self.begin(&spec.title, spec.cancellable, TaskKind::Thread);
+        let PluginTaskSpec { run, map, .. } = spec;
+        let handle = session.handle.clone();
+        let tx = self.tx.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("wb-plugin-{}", session.id.0))
+            .spawn(move || {
+                let mut ctx = TaskCtx::new(handle, Box::new(()));
+                let outcome = match run {
+                    Some(run) => match run(&mut ctx) {
+                        Ok(result) => match apply_plugin_result(result, map.as_ref()) {
+                            Ok(outcome) => outcome,
+                            Err(error) => TaskOutcome::Failed { error },
+                        },
+                        Err(TaskFailure::Cancelled) => TaskOutcome::Cancelled,
+                        Err(TaskFailure::Error(error)) => TaskOutcome::Failed { error },
+                    },
+                    None => TaskOutcome::Failed {
+                        error: "plugin task has no native runner".to_string(),
+                    },
+                };
+                let _ = tx.send(TaskEvent::Finished {
+                    id: session.id,
+                    outcome,
+                });
+            })
+            .map(|_| ())
+            .map_err(|e| format!("Failed to create the plugin task thread: {e}"))
+            .ok();
+        session.id
+    }
+
+    fn spawn_plugin_worker(&mut self, spec: PluginTaskSpec) -> TaskId {
+        let session = self.begin(&spec.title, spec.cancellable, TaskKind::Worker);
+        let Some(host) = self.worker_host.clone() else {
+            let _ = self.tx.send(TaskEvent::Finished {
+                id: session.id,
+                outcome: TaskOutcome::Failed {
+                    error: "no Worker host is installed".to_string(),
+                },
+            });
+            return session.id;
+        };
+        let request_id = RequestId(session.id.0);
+        self.worker_ids.insert(session.id.0, request_id);
+        let map = spec.map.clone();
+        // `mpsc::Sender` is Send but not Sync; the WorkerEventSink is Fn +
+        // Send + Sync, so share the sender behind a Mutex.
+        let tx = Arc::new(Mutex::new(self.tx.clone()));
+        let send = move |event: TaskEvent| {
+            let _ = tx.lock().expect("task event sender").send(event);
+        };
+        let sink: WorkerEventSink = Box::new(move |event| match event {
+            ComputeEvent::Progress {
+                id,
+                fraction,
+                stage,
+            } => {
+                send(TaskEvent::Progress {
+                    id: TaskId(id.0),
+                    progress: fraction,
+                    stage,
+                });
+            }
+            ComputeEvent::Log { id, message } => {
+                send(TaskEvent::Log {
+                    id: TaskId(id.0),
+                    message,
+                });
+            }
+            ComputeEvent::Finished { id, outcome } => {
+                let outcome = match outcome {
+                    ComputeOutcome::Ok { result } => apply_plugin_result(
+                        PluginTaskResult {
+                            result,
+                            blobs: Vec::new(),
+                            note: None,
+                        },
+                        map.as_ref(),
+                    )
+                    .unwrap_or_else(|error| TaskOutcome::Failed { error }),
+                    ComputeOutcome::Failed { error } => TaskOutcome::Failed { error },
+                    ComputeOutcome::Cancelled => TaskOutcome::Cancelled,
+                };
+                send(TaskEvent::Finished {
+                    id: TaskId(id.0),
+                    outcome,
+                });
+            }
+        });
+        let job = WorkerJob::call(
+            request_id,
+            "plugin.invoke",
+            serde_json::json!({
+                "plugin_id": spec.plugin_id,
+                "command": spec.command,
+                "arguments": spec.arguments,
+            }),
+        )
+        .with_blobs(spec.blobs);
+        if let Err(error) = host.submit(job, sink) {
+            let _ = self.tx.send(TaskEvent::Finished {
+                id: session.id,
+                outcome: TaskOutcome::Failed { error },
+            });
+        }
+        session.id
+    }
+
     /// Request cooperative cancellation.
     pub fn request_cancel(&mut self, id: TaskId) {
+        if let Some(request) = self.worker_ids.get(&id.0).copied() {
+            if let Some(host) = &self.worker_host {
+                host.cancel(request);
+            }
+        }
         if let Some(flag) = self.cancel_flags.get(&id.0) {
             flag.cancel();
             if let Some(info) = self.tasks.get_mut(&id.0) {
@@ -424,4 +649,193 @@ pub type TaskEventRx = Arc<Mutex<mpsc::Receiver<TaskEvent>>>;
 pub fn task_channel() -> (mpsc::Sender<TaskEvent>, TaskEventRx) {
     let (tx, rx) = mpsc::channel();
     (tx, Arc::new(Mutex::new(rx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn next_event(rx: &TaskEventRx) -> TaskEvent {
+        rx.lock()
+            .expect("receiver lock")
+            .recv_timeout(Duration::from_secs(2))
+            .expect("task event")
+    }
+
+    fn spec(run: Option<PluginRun>, map: Option<PluginResultMap>) -> PluginTaskSpec {
+        PluginTaskSpec {
+            title: "plugin".to_string(),
+            cancellable: true,
+            plugin_id: "com.rcad.inspect".to_string(),
+            command: "rcad.inspect.summary".to_string(),
+            arguments: serde_json::json!({}),
+            blobs: Vec::new(),
+            run,
+            map,
+        }
+    }
+
+    #[test]
+    fn a_plugin_task_runs_on_a_thread_and_maps_its_result() {
+        let (tx, rx) = task_channel();
+        let mut manager = TaskManager::new(tx);
+        let map: PluginResultMap = Arc::new(|result: PluginTaskResult| {
+            assert_eq!(result.result["faces"], 6);
+            Ok(None)
+        });
+        let id = manager.spawn_plugin(spec(
+            Some(Box::new(|ctx| {
+                ctx.report_progress(Some(0.5));
+                Ok(PluginTaskResult {
+                    result: serde_json::json!({ "faces": 6 }),
+                    blobs: Vec::new(),
+                    note: Some("done".to_string()),
+                })
+            })),
+            Some(map),
+        ));
+        assert_eq!(id, TaskId(1));
+
+        let mut saw_progress = false;
+        loop {
+            let event = next_event(&rx);
+            manager.apply_event(&event);
+            match event {
+                TaskEvent::Progress { .. } => saw_progress = true,
+                TaskEvent::Finished { outcome, .. } => {
+                    assert!(saw_progress, "the plugin reported progress");
+                    match outcome {
+                        TaskOutcome::Succeeded { note, commit } => {
+                            assert_eq!(note.as_deref(), Some("done"));
+                            assert!(commit.is_none());
+                        }
+                        _ => panic!("expected success"),
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            manager.get(id).map(|task| task.status),
+            Some(TaskStatus::Succeeded)
+        );
+    }
+
+    #[test]
+    fn a_plugin_task_without_a_runner_fails_visibly() {
+        let (tx, rx) = task_channel();
+        let mut manager = TaskManager::new(tx);
+        manager.spawn_plugin(spec(None, None));
+        match next_event(&rx) {
+            TaskEvent::Finished { outcome, .. } => match outcome {
+                TaskOutcome::Failed { error } => {
+                    assert!(error.contains("no native runner"), "{error}");
+                }
+                _ => panic!("expected failure"),
+            },
+            _ => panic!("expected the terminal event"),
+        }
+    }
+
+    struct FakeWorkerHost {
+        cancelled: Arc<Mutex<Option<RequestId>>>,
+    }
+
+    impl WorkerTaskHost for FakeWorkerHost {
+        fn submit(&self, job: WorkerJob, events: WorkerEventSink) -> Result<(), String> {
+            assert_eq!(job.method, "plugin.invoke");
+            events(ComputeEvent::Progress {
+                id: job.id,
+                fraction: Some(0.4),
+                stage: Some("worker".to_string()),
+            });
+            events(ComputeEvent::Finished {
+                id: job.id,
+                outcome: ComputeOutcome::Ok {
+                    result: serde_json::json!({ "faces": 6 }),
+                },
+            });
+            Ok(())
+        }
+
+        fn cancel(&self, id: RequestId) {
+            *self.cancelled.lock().expect("cancel lock") = Some(id);
+        }
+    }
+
+    #[test]
+    fn a_worker_plugin_task_uses_the_host_and_forwards_cancellation() {
+        let (tx, rx) = task_channel();
+        let mut manager = TaskManager::new(tx);
+        let cancelled = Arc::new(Mutex::new(None));
+        manager.install_worker_host(Arc::new(FakeWorkerHost {
+            cancelled: cancelled.clone(),
+        }));
+        let map: PluginResultMap = Arc::new(|result: PluginTaskResult| {
+            assert_eq!(result.result["faces"], 6);
+            Ok(None)
+        });
+        let id = manager.spawn_plugin_on(TaskExecution::Worker, spec(None, Some(map)));
+        assert_eq!(id, TaskId(1));
+
+        let mut saw_progress = false;
+        loop {
+            match next_event(&rx) {
+                TaskEvent::Progress { .. } => saw_progress = true,
+                TaskEvent::Finished { outcome, .. } => {
+                    assert!(saw_progress, "the worker reported progress");
+                    assert!(matches!(
+                        outcome,
+                        TaskOutcome::Succeeded { .. }
+                    ));
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        manager.request_cancel(id);
+        assert_eq!(*cancelled.lock().expect("cancel lock"), Some(RequestId(1)));
+    }
+
+    #[test]
+    fn a_worker_plugin_task_without_a_host_fails_visibly() {
+        let (tx, rx) = task_channel();
+        let mut manager = TaskManager::new(tx);
+        manager.spawn_plugin_on(TaskExecution::Worker, spec(None, None));
+        match next_event(&rx) {
+            TaskEvent::Finished { outcome, .. } => match outcome {
+                TaskOutcome::Failed { error } => {
+                    assert!(error.contains("no Worker host"), "{error}");
+                }
+                _ => panic!("expected failure"),
+            },
+            _ => panic!("expected the terminal event"),
+        }
+    }
+
+    struct RefusingWorkerHost;
+
+    impl WorkerTaskHost for RefusingWorkerHost {
+        fn submit(&self, _job: WorkerJob, _events: WorkerEventSink) -> Result<(), String> {
+            Err("boom".to_string())
+        }
+    }
+
+    #[test]
+    fn a_worker_submit_failure_becomes_a_task_failure() {
+        let (tx, rx) = task_channel();
+        let mut manager = TaskManager::new(tx);
+        manager.install_worker_host(Arc::new(RefusingWorkerHost));
+        manager.spawn_plugin_on(TaskExecution::Worker, spec(None, None));
+        match next_event(&rx) {
+            TaskEvent::Finished { outcome, .. } => match outcome {
+                TaskOutcome::Failed { error } => assert_eq!(error, "boom"),
+                _ => panic!("expected failure"),
+            },
+            _ => panic!("expected the terminal event"),
+        }
+    }
 }

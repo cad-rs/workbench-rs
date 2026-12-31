@@ -90,8 +90,9 @@ pub use product_kit::compute::WasmTaskPolicy;
 pub use picker::FilePicker;
 pub use storage::{Entry, FileStamp, Location, Storage, StorageFuture, StorageProvider};
 pub use tasks::{
-    task_channel, DocCommit, ProgressHandle, TaskCtx, TaskEvent, TaskEventRx, TaskFailure,
-    TaskInfo, TaskJob, TaskKind, TaskManager, TaskOutcome, TaskSession, TaskSpec, TaskStatus,
+    task_channel, DocCommit, PluginResultMap, PluginRun, PluginTaskResult, PluginTaskSpec,
+    ProgressHandle, TaskCtx, TaskEvent, TaskEventRx, TaskFailure, TaskInfo, TaskJob, TaskKind,
+    TaskManager, TaskOutcome, TaskSession, TaskSpec, TaskStatus,
 };
 pub use view::ViewInstance;
 pub use workbench::{boxed, Workbench};
