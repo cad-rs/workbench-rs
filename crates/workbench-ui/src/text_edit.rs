@@ -103,15 +103,26 @@ pub(crate) fn commit(
                 .with("key", key)
                 .with("value", value),
         );
-        let cancel = guard
+        // A command may chain the next prompt by replacing ws.text_edit with a
+        // different key (multi-field inputs); keep that prompt open. Otherwise
+        // the edit closes and runs its optional cancel command.
+        let next_key = guard
             .host
             .ws
             .text_edit
             .as_ref()
-            .and_then(|edit| edit.cancel.clone());
-        guard.host.ws.text_edit = None;
-        if let Some(cancel_cmd) = cancel {
-            let _ = guard.execute_command(&cancel_cmd, &wb::CommandArgs::default());
+            .map(|edit| edit.key.clone());
+        if next_key.as_deref() == Some(key) || next_key.is_none() {
+            let cancel = guard
+                .host
+                .ws
+                .text_edit
+                .as_ref()
+                .and_then(|edit| edit.cancel.clone());
+            guard.host.ws.text_edit = None;
+            if let Some(cancel_cmd) = cancel {
+                let _ = guard.execute_command(&cancel_cmd, &wb::CommandArgs::default());
+            }
         }
     }
 }
