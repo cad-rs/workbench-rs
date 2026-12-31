@@ -1935,6 +1935,8 @@ pub struct WorkbenchAppBuilder {
     module_loader: Option<ModuleLoader>,
     /// What decides gated features; None = everything is allowed.
     entitlements: Option<Arc<dyn api::Entitlements>>,
+    /// The product's Worker host for plugin background tasks (wasm32).
+    worker_task_host: Option<Arc<dyn api::WorkerTaskHost>>,
     /// Injected account capability (Phase 3); None = no login surface. Only in
     /// builds with the `account` feature.
     #[cfg(feature = "account")]
@@ -1986,6 +1988,7 @@ impl WorkbenchAppBuilder {
             ribbon_tab_order: Vec::new(),
             theme: "dark".to_string(),
             module_loader: None,
+            worker_task_host: None,
             #[cfg(feature = "account")]
             account: None,
             entitlements: None,
@@ -2012,6 +2015,14 @@ impl WorkbenchAppBuilder {
     /// Set the product's module resolver (it assembles the Workbench modules plugins enable).
     pub fn with_module_loader(mut self, loader: ModuleLoader) -> Self {
         self.module_loader = Some(loader);
+        self
+    }
+
+    /// Install the Worker host used by [`api::TaskManager::spawn_plugin`] on
+    /// wasm32 (a Web Worker / remote engine). Without it, Worker plugin tasks
+    /// fail with a structured task error.
+    pub fn with_worker_task_host(mut self, host: Arc<dyn api::WorkerTaskHost>) -> Self {
+        self.worker_task_host = Some(host);
         self
     }
 
@@ -2229,6 +2240,9 @@ impl WorkbenchAppBuilder {
 
         let (tx, rx) = api::task_channel();
         let mut host = ServiceHost::new(tx, rx, self.default_mode.clone());
+        if let Some(worker) = self.worker_task_host.clone() {
+            host.tasks.install_worker_host(worker);
+        }
         host.ws.set_work_modes(self.work_modes.clone(), &self.default_mode);
 
         let mut registry = Registry::new();
