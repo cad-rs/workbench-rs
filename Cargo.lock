@@ -2217,7 +2217,7 @@ dependencies = [
 [[package]]
 name = "gpu-readback"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=0216f762c062930a96d7ec8f37d2a55ffdf5bb3e#0216f762c062930a96d7ec8f37d2a55ffdf5bb3e"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=b327df00328a4ea9ae5e12077eb34f084fd5b2e7#b327df00328a4ea9ae5e12077eb34f084fd5b2e7"
 dependencies = [
  "wgpu",
 ]
@@ -2390,7 +2390,7 @@ dependencies = [
 [[package]]
 name = "gpui-gpu-view"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=0216f762c062930a96d7ec8f37d2a55ffdf5bb3e#0216f762c062930a96d7ec8f37d2a55ffdf5bb3e"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=b327df00328a4ea9ae5e12077eb34f084fd5b2e7#b327df00328a4ea9ae5e12077eb34f084fd5b2e7"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4944,7 +4944,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "plugin-host"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=0216f762c062930a96d7ec8f37d2a55ffdf5bb3e#0216f762c062930a96d7ec8f37d2a55ffdf5bb3e"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=b327df00328a4ea9ae5e12077eb34f084fd5b2e7#b327df00328a4ea9ae5e12077eb34f084fd5b2e7"
 dependencies = [
  "rhai",
  "serde",
@@ -5091,7 +5091,7 @@ dependencies = [
 [[package]]
 name = "product-kit"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=0216f762c062930a96d7ec8f37d2a55ffdf5bb3e#0216f762c062930a96d7ec8f37d2a55ffdf5bb3e"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=b327df00328a4ea9ae5e12077eb34f084fd5b2e7#b327df00328a4ea9ae5e12077eb34f084fd5b2e7"
 dependencies = [
  "base64 0.22.1",
  "form_urlencoded",
