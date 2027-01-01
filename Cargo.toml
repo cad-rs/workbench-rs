@@ -23,10 +23,10 @@ repository = "https://github.com/cad-rs/workbench-rs"
 [workspace.dependencies]
 # product-kit is an independent repo (enterprise extensions), shared by the
 # frameworks as a Cargo git dependency.
-product-kit = { git = "https://github.com/cad-rs/product-kit.git", rev = "801bad5dbc7a754af6f30337e409f00fadd134b6" }
-gpui-gpu-view = { git = "https://github.com/cad-rs/product-kit.git", rev = "801bad5dbc7a754af6f30337e409f00fadd134b6" }
-gpu-readback = { git = "https://github.com/cad-rs/product-kit.git", rev = "801bad5dbc7a754af6f30337e409f00fadd134b6" }
-plugin-host = { git = "https://github.com/cad-rs/product-kit.git", rev = "801bad5dbc7a754af6f30337e409f00fadd134b6" }
+product-kit = { git = "https://github.com/cad-rs/product-kit.git", rev = "35af2a7cc4b48bc21b209e61531e6e4c982505a5" }
+gpui-gpu-view = { git = "https://github.com/cad-rs/product-kit.git", rev = "35af2a7cc4b48bc21b209e61531e6e4c982505a5" }
+gpu-readback = { git = "https://github.com/cad-rs/product-kit.git", rev = "35af2a7cc4b48bc21b209e61531e6e4c982505a5" }
+plugin-host = { git = "https://github.com/cad-rs/product-kit.git", rev = "35af2a7cc4b48bc21b209e61531e6e4c982505a5" }
 # Internal crates (path + version dual declaration so member crates can be
 # published to crates.io directly)
 workbench-api = { path = "crates/workbench-api", version = "0.1.0", default-features = false }
