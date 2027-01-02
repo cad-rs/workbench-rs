@@ -2217,7 +2217,7 @@ dependencies = [
 [[package]]
 name = "gpu-readback"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=ba964df8af618300f07f59d5aee2049825d822aa#ba964df8af618300f07f59d5aee2049825d822aa"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=87236ffe907ff81cc46d6294f938199eff071039#87236ffe907ff81cc46d6294f938199eff071039"
 dependencies = [
  "wgpu",
 ]
@@ -2390,7 +2390,7 @@ dependencies = [
 [[package]]
 name = "gpui-gpu-view"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=ba964df8af618300f07f59d5aee2049825d822aa#ba964df8af618300f07f59d5aee2049825d822aa"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=87236ffe907ff81cc46d6294f938199eff071039#87236ffe907ff81cc46d6294f938199eff071039"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4944,7 +4944,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "plugin-host"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=ba964df8af618300f07f59d5aee2049825d822aa#ba964df8af618300f07f59d5aee2049825d822aa"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=87236ffe907ff81cc46d6294f938199eff071039#87236ffe907ff81cc46d6294f938199eff071039"
 dependencies = [
  "rhai",
  "serde",
@@ -5091,7 +5091,7 @@ dependencies = [
 [[package]]
 name = "product-kit"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=ba964df8af618300f07f59d5aee2049825d822aa#ba964df8af618300f07f59d5aee2049825d822aa"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=87236ffe907ff81cc46d6294f938199eff071039#87236ffe907ff81cc46d6294f938199eff071039"
 dependencies = [
  "base64 0.22.1",
  "form_urlencoded",
@@ -7508,7 +7508,7 @@ dependencies = [
 [[package]]
 name = "wasm-plugin-abi"
 version = "0.1.0"
-source = "git+https://github.com/cad-rs/product-kit.git?rev=ba964df8af618300f07f59d5aee2049825d822aa#ba964df8af618300f07f59d5aee2049825d822aa"
+source = "git+https://github.com/cad-rs/product-kit.git?rev=87236ffe907ff81cc46d6294f938199eff071039#87236ffe907ff81cc46d6294f938199eff071039"
 dependencies = [
  "serde",
  "serde_json",
